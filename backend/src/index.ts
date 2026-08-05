@@ -1,6 +1,8 @@
 // Hono 入口(设计 8 节):配置校验 → db → 迁移 → 路由注册 → 启动
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { loadConfig } from './config.js';
 import { createDb, getClient } from './db/index.js';
 import { ensureDatabaseSchema } from './db/migrate.js';
@@ -41,6 +43,11 @@ async function main(): Promise<void> {
 
   // ---- 应用 ----
   const app = new Hono<AppEnv>();
+
+  // 最小 Web 对话页(M2 验收;M3 换 React + Vite)
+  const page = readFileSync(join(import.meta.dirname, '..', 'public', 'index.html'), 'utf8');
+  app.get('/', (c) => c.html(page));
+
   app.get('/healthz', async (c) => {
     const dbOk = await getClient()`SELECT 1`.then(() => true).catch(() => false);
     const redisOk = await redis.ping();

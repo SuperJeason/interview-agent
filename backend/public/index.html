@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>面试助手</title>
+<style>
+:root { --bg:#0f0f0f; --card:#1f1f1f; --border:#2c2c2c; --fg:#e5e5e5; --dim:#9c9c9c; --accent:#4f8cff; --user:#2b4a7a; --ai:#1f1f1f; --ok:#3fb950; --warn:#d29922; --err:#f85149; }
+* { box-sizing:border-box; margin:0; padding:0; }
+body { background:var(--bg); color:var(--fg); font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; height:100vh; display:flex; }
+#sidebar { width:260px; background:var(--card); border-right:1px solid var(--border); padding:16px; display:flex; flex-direction:column; gap:10px; }
+#main { flex:1; display:flex; flex-direction:column; }
+h1 { font-size:16px; margin-bottom:4px; } h2 { font-size:13px; color:var(--dim); font-weight:500; }
+input,textarea,select,button { font:inherit; }
+input,textarea,select { background:#111; border:1px solid var(--border); color:var(--fg); border-radius:8px; padding:8px 10px; outline:none; }
+input:focus,textarea:focus { border-color:var(--accent); }
+button { background:var(--accent); color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; }
+button.ghost { background:transparent; color:var(--dim); border:1px solid var(--border); }
+button:disabled { opacity:.4; cursor:not-allowed; }
+label { font-size:12px; color:var(--dim); display:block; margin:8px 0 4px; }
+#chat { flex:1; overflow-y:auto; padding:24px; display:flex; flex-direction:column; gap:12px; }
+.msg { max-width:70%; padding:10px 14px; border-radius:10px; line-height:1.6; font-size:14px; white-space:pre-wrap; word-break:break-word; }
+.msg.user { align-self:flex-end; background:var(--user); }
+.msg.ai { align-self:flex-start; background:var(--ai); border:1px solid var(--border); }
+.msg.guide { align-self:flex-start; background:#1d2b1d; border:1px solid #2e4a2e; border-left:3px solid var(--ok); }
+.msg .tag { display:inline-block; font-size:11px; color:var(--dim); margin-bottom:4px; }
+.msg.guide .tag { color:var(--ok); }
+.cursor::after { content:"▍"; color:var(--accent); animation:blink 1s infinite; }
+@keyframes blink { 50% { opacity:0; } }
+#inputbar { padding:16px 24px; border-top:1px solid var(--border); display:flex; gap:10px; }
+#answer { flex:1; resize:none; height:52px; }
+#report { display:none; padding:20px 24px; overflow-y:auto; }
+.card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:12px; }
+.dim { display:flex; justify-content:space-between; padding:4px 0; font-size:13px; }
+.dim .bar { flex:1; margin:0 12px; height:6px; background:#111; border-radius:3px; align-self:center; }
+.dim .fill { height:100%; background:var(--accent); border-radius:3px; }
+.issue { padding:8px 0; border-bottom:1px solid var(--border); font-size:13px; }
+.issue .sev { font-size:11px; padding:1px 6px; border-radius:4px; margin-right:6px; }
+.sev-high { background:#3a1d1d; color:var(--err); } .sev-med { background:#3a2f1d; color:var(--warn); } .sev-low { background:#1d3a2a; color:var(--ok); }
+.plan li { margin:6px 0 6px 18px; font-size:13px; }
+#status { font-size:12px; color:var(--dim); padding:0 24px 8px; }
+details { margin:6px 0; } summary { cursor:pointer; color:var(--accent); font-size:13px; }
+details p { font-size:13px; color:var(--dim); margin-top:6px; white-space:pre-wrap; }
+.hidden { display:none !important; }
+</style>
+</head>
+<body>
+<aside id="sidebar">
+  <h1>🎙 面试助手</h1>
+  <div id="authView">
+    <h2>登录</h2>
+    <label>用户名</label><input id="u" placeholder="demo">
+    <label>密码</label><input id="p" type="password" placeholder="demo123456">
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button onclick="login()">登录</button><button class="ghost" onclick="reg()">注册</button>
+    </div>
+  </div>
+  <div id="createView" class="hidden">
+    <h2>创建面试</h2>
+    <label>岗位</label>
+    <select id="role"><option>backend</option><option>frontend</option><option>algo</option><option>product</option></select>
+    <label>职级</label><input id="level" value="P6">
+    <label>公司</label><input id="company" placeholder="示例科技">
+    <label>JD(可选)</label><textarea id="jd" rows="4" placeholder="粘贴 JD"></textarea>
+    <label>简历 ID(可选)</label><input id="resumeId" placeholder="留空则无简历">
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button onclick="createInterview()">开始面试</button>
+      <button class="ghost" onclick="logout()">退出</button>
+    </div>
+  </div>
+</aside>
+<main id="main">
+  <div id="chat"></div>
+  <div id="status"></div>
+  <div id="inputbar">
+    <textarea id="answer" placeholder="输入你的回答…(Enter 发送,Shift+Enter 换行)"></textarea>
+    <button onclick="send()">发送</button>
+    <button class="ghost" onclick="skipQ()">跳过</button>
+    <button class="ghost" onclick="finishIv()">结束</button>
+  </div>
+  <div id="report"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let token = localStorage.getItem('ia_token') || '';
+let ivId = null, streaming = false;
+
+function api(path, opts = {}) {
+  return fetch('/api' + path, {
+    ...opts,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(opts.headers || {}) },
+  });
+}
+
+function addMsg(kind, text, tag = '') {
+  const el = document.createElement('div');
+  el.className = 'msg ' + kind;
+  if (tag) el.innerHTML = `<span class="tag">${tag}</span>`;
+  const body = document.createElement('span');
+  body.textContent = text;
+  el.appendChild(body);
+  $('chat').appendChild(el);
+  $('chat').scrollTop = $('chat').scrollHeight;
+  return body;
+}
+
+async function login() {
+  const r = await api('/auth/login', { method: 'POST', body: JSON.stringify({ username: $('u').value, password: $('p').value }) });
+  if (!r.ok) return alert((await r.json()).error || '登录失败');
+  const d = await r.json();
+  token = d.accessToken; localStorage.setItem('ia_token', token);
+  $('authView').classList.add('hidden'); $('createView').classList.remove('hidden');
+  $('status').textContent = '已登录: ' + d.user.username;
+}
+async function reg() {
+  const r = await api('/auth/register', { method: 'POST', body: JSON.stringify({ username: $('u').value, password: $('p').value }) });
+  alert(r.ok ? '注册成功,请登录' : ((await r.json()).error || '注册失败'));
+}
+function logout() { token = ''; localStorage.removeItem('ia_token'); location.reload(); }
+if (token) { $('authView').classList.add('hidden'); $('createView').classList.remove('hidden'); }
+
+async function createInterview() {
+  const body = { role: $('role').value, level: $('level').value, company: $('company').value || undefined, jd: $('jd').value || undefined, resume_id: $('resumeId').value || undefined };
+  $('status').textContent = '创建中(生成评分卡,约 15-30s)…';
+  const r = await api('/interviews', { method: 'POST', body: JSON.stringify(body) });
+  if (!r.ok) { $('status').textContent = '创建失败: ' + ((await r.json()).error || ''); return; }
+  const d = await r.json();
+  ivId = d.id; $('chat').innerHTML = '';
+  addMsg('ai', d.first_question, '面试官');
+  $('status').textContent = `面试进行中(评分卡: ${(d.state.rubric || []).map(x => x.dimension).join(' / ')})`;
+}
+
+// SSE 流式读取(fetch + ReadableStream)
+async function ssePost(path, body, handlers) {
+  const res = await api(path, { method: 'POST', body: JSON.stringify(body) });
+  if (!res.ok) { $('status').textContent = '请求失败: ' + ((await res.text()).slice(0, 120)); return; }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let curEvent = null;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, idx); buf = buf.slice(idx + 2);
+      let ev = null, data = '';
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event: ')) ev = line.slice(7).trim();
+        if (line.startsWith('data: ')) data += line.slice(6).trim();
+      }
+      if (ev && data) handlers[ev]?.(JSON.parse(data));
+    }
+  }
+}
+
+async function send() {
+  const text = $('answer').value.trim();
+  if (!text || !ivId || streaming) return;
+  $('answer').value = '';
+  streaming = true;
+  addMsg('user', text, '我');
+  $('status').textContent = '面试官思考中(评估 + 出题)…';
+  const body = addMsg('ai', '', '面试官');
+  let nextText = '';
+  await ssePost(`/interviews/${ivId}/answer`, { answer: text }, {
+    question_delta: (d) => { nextText += d.text; body.textContent = nextText; body.classList.add('cursor'); $('chat').scrollTop = $('chat').scrollHeight; },
+    guidance: (g) => { body.classList.remove('cursor'); addMsg('guide', g.content, '面试官引导'); },
+    decision: () => {},
+    report: (r) => { body.classList.remove('cursor'); showReport(r); },
+    debrief_progress: (p) => { $('status').textContent = '复盘: ' + p.label + ' ' + p.percent + '%'; },
+    error: (e) => { body.classList.remove('cursor'); $('status').textContent = '错误: ' + e.error; },
+    done: () => { body.classList.remove('cursor'); $('status').textContent = '等待你的回答…'; },
+  });
+  streaming = false;
+  if (!nextText) { /* guide/finish 场景,无新题 */ }
+}
+
+async function skipQ() {
+  if (!ivId || streaming) return;
+  streaming = true;
+  const body = addMsg('ai', '', '面试官');
+  let nextText = '';
+  await ssePost(`/interviews/${ivId}/skip`, {}, {
+    question_delta: (d) => { nextText += d.text; body.textContent = nextText; },
+    guidance: (g) => addMsg('guide', g.content, '面试官引导'),
+    report: (r) => showReport(r),
+    debrief_progress: (p) => { $('status').textContent = '复盘: ' + p.label; },
+    error: (e) => $('status').textContent = '错误: ' + e.error,
+    done: () => {},
+  });
+  streaming = false;
+}
+
+async function finishIv() {
+  if (!ivId || streaming) return;
+  if (!confirm('确定结束面试并生成复盘报告?')) return;
+  streaming = true;
+  $('status').textContent = '生成复盘报告…';
+  await ssePost(`/interviews/${ivId}/finish`, {}, {
+    debrief_progress: (p) => { $('status').textContent = '复盘: ' + p.label + ' ' + p.percent + '%'; },
+    report: (r) => { showReport(r); $('status').textContent = '面试已结束'; },
+    error: (e) => $('status').textContent = '错误: ' + e.error,
+    done: () => {},
+  });
+  streaming = false;
+}
+
+function showReport(r) {
+  $('chat').classList.add('hidden'); $('inputbar').classList.add('hidden'); $('report').classList.remove('hidden');
+  let html = `<div class="card"><h2>复盘报告 · 总分 ${r.overall_score}</h2>`;
+  html += (r.dimensions || []).map(d => `
+    <div class="dim"><span>${d.name}</span><span class="bar"><span class="fill" style="width:${(d.score / 5) * 100}%"></span></span><span>${d.score}/5</span></div>
+    <div style="font-size:12px;color:var(--dim);margin:-2px 0 6px">${d.summary || ''}</div>`).join('');
+  html += '</div>';
+  html += '<div class="card"><h2>逐题复盘</h2>' + (r.question_reviews || []).map(q => `
+    <details><summary>第${q.qid}题 · ${q.comment.slice(0, 40)}…</summary>
+      <p>${q.comment}</p><p style="color:var(--accent)">💡 改进: ${q.improvement}</p>
+      <p style="color:var(--ok)">📖 参考回答: ${q.reference_answer}</p>
+    </details>`).join('') + '</div>';
+  html += '<div class="card"><h2>问题清单</h2>' + (r.issues || []).map(i => `
+    <div class="issue"><span class="sev sev-${i.severity}">${i.severity}</span><b>${i.topic}</b>
+    <div style="color:var(--dim);margin-top:4px">${i.evidence || ''}${i.suggestion ? '<br>建议: ' + i.suggestion : ''}</div></div>`).join('') + '</div>';
+  html += `<div class="card"><h2>改进计划</h2><ul class="plan">${(r.action_plan || []).map(a => `<li>${a}</li>`).join('')}</ul></div>`;
+  html += `<div class="card"><h2>简历反馈</h2><p style="font-size:13px;color:var(--dim)">${r.resume_feedback || ''}</p></div>`;
+  $('report').innerHTML = html;
+  $('report').scrollTop = 0;
+}
+$('answer').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+</script>
+</body>
+</html>
