@@ -52,6 +52,8 @@ services:
     restart: unless-stopped
     working_dir: /app
     command: sh -c "npm install --no-audit --no-fund && npm run db:init && npm run db:push && npm run dev"
+    env_file:
+      - .env # LLM key / 嵌入等配置(environment 中的 DATABASE_URL 等优先)
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-interview}:${DB_PASSWORD}@db:5432/${POSTGRES_DB:-interview}
       REDIS_URL: redis://redis:6379

@@ -110,14 +110,16 @@ export class LLMService {
 
   static fromConfig(cfg: AppConfig, redis?: { hincrby: (k: string, f: string, by?: number) => Promise<void> }): LLMService {
     const providers: ProviderConfig[] = [];
+    // DEFAULT_MODEL 全局覆盖;未设置则用各 provider 默认模型
+    const modelFor = (fallback: string): string => cfg.DEFAULT_MODEL || fallback;
     if (cfg.DEEPSEEK_API_KEY) {
-      providers.push({ id: 'deepseek', apiKey: cfg.DEEPSEEK_API_KEY, baseUrl: cfg.DEEPSEEK_BASE_URL, defaultModel: 'deepseek-chat' });
+      providers.push({ id: 'deepseek', apiKey: cfg.DEEPSEEK_API_KEY, baseUrl: cfg.DEEPSEEK_BASE_URL, defaultModel: modelFor('deepseek-chat') });
     }
     if (cfg.QWEN_API_KEY) {
-      providers.push({ id: 'qwen', apiKey: cfg.QWEN_API_KEY, baseUrl: cfg.QWEN_BASE_URL, defaultModel: 'qwen-plus' });
+      providers.push({ id: 'qwen', apiKey: cfg.QWEN_API_KEY, baseUrl: cfg.QWEN_BASE_URL, defaultModel: modelFor('qwen-plus') });
     }
     if (cfg.OPENAI_API_KEY) {
-      providers.push({ id: 'openai', apiKey: cfg.OPENAI_API_KEY, baseUrl: cfg.OPENAI_BASE_URL, defaultModel: 'gpt-4o-mini' });
+      providers.push({ id: 'openai', apiKey: cfg.OPENAI_API_KEY, baseUrl: cfg.OPENAI_BASE_URL, defaultModel: modelFor('gpt-4o-mini') });
     }
     const onCall = (r: CallRecord) => {
       // 结构化日志(4.9):stdout JSON,错误带 traceId(路由层生成)
@@ -205,9 +207,13 @@ export class LLMService {
           const body = this.buildBody(provider, model, opts, zodError);
           const res = await this.requestStream(provider, body, opts.signal);
           const decoder = new TextDecoder();
-          for await (const chunk of res) {
-            const text = decoder.decode(chunk, { stream: true });
-            for (const ev of parser.feed(text)) {
+          // SSE 流:行缓冲(网络 chunk 可能拆行)→ delta.content 增量 → 增量 JSON 解析器
+          const lines = new SseLineBuffer();
+          // 返回事件列表;complete 事件在此做 schema 校验 + 计量(失败抛错走重试)
+          const handleLine = (line: string): StreamEvent[] => {
+            const delta = parseSseDelta(line);
+            if (delta === undefined) return [];
+            return parser.feed(delta).map((ev) => {
               if (ev.type === 'complete') {
                 const parsed = opts.schema.safeParse(ev.data);
                 if (!parsed.success) {
@@ -215,10 +221,22 @@ export class LLMService {
                   throw new LLMError(zodError, provider.id);
                 }
                 this.emit({ provider: provider.id, model, kind: 'stream', ok: true, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, trace: opts.trace });
-                yield { type: 'complete', data: parsed.data };
-                return;
               }
+              return ev;
+            });
+          };
+          for await (const chunk of res) {
+            for (const line of lines.feed(decoder.decode(chunk, { stream: true }))) {
+              for (const ev of handleLine(line)) {
+                yield ev;
+                if (ev.type === 'complete') return;
+              }
+            }
+          }
+          for (const line of lines.flush()) {
+            for (const ev of handleLine(line)) {
               yield ev;
+              if (ev.type === 'complete') return;
             }
           }
           throw new LLMError('流式响应未产生完整 JSON', provider.id);
@@ -246,10 +264,16 @@ export class LLMService {
           const body = this.buildBody(provider, model, opts);
           const res = await this.requestStream(provider, body, opts.signal);
           const decoder = new TextDecoder();
+          const lines = new SseLineBuffer();
           for await (const chunk of res) {
-            const text = decoder.decode(chunk, { stream: true });
-            const deltas = parseSseDeltas(text);
-            for (const d of deltas) yield d;
+            for (const line of lines.feed(decoder.decode(chunk, { stream: true }))) {
+              const delta = parseSseDelta(line);
+              if (delta !== undefined) yield delta;
+            }
+          }
+          for (const line of lines.flush()) {
+            const delta = parseSseDelta(line);
+            if (delta !== undefined) yield delta;
           }
           this.emit({ provider: provider.id, model, kind: 'stream', ok: true, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, trace: opts.trace });
           return;
@@ -375,21 +399,40 @@ function extractUsage(raw: unknown): { in: number; out: number } {
   return { in: u?.prompt_tokens ?? 0, out: u?.completion_tokens ?? 0 };
 }
 
-// OpenAI 兼容 SSE 流解析:data: {...}\n\n,提取 choices[0].delta.content
-function parseSseDeltas(text: string): string[] {
-  const out: string[] = [];
-  const lines = text.split('\n');
-  for (const line of lines) {
-    if (!line.startsWith('data:')) continue;
-    const payload = line.slice(5).trim();
-    if (payload === '[DONE]') continue;
-    try {
-      const obj = JSON.parse(payload) as any;
-      const delta = obj?.choices?.[0]?.delta?.content;
-      if (typeof delta === 'string') out.push(delta);
-    } catch {
-      /* 半行数据,跳过 */
+// OpenAI 兼容 SSE 解析:行缓冲(网络 chunk 可能把一行拆成多段,必须按完整行解析)
+class SseLineBuffer {
+  private buf = '';
+
+  // 返回本次 feed 产出的完整行(不含 \n)
+  feed(text: string): string[] {
+    this.buf += text;
+    const out: string[] = [];
+    let idx: number;
+    while ((idx = this.buf.indexOf('\n')) >= 0) {
+      out.push(this.buf.slice(0, idx));
+      this.buf = this.buf.slice(idx + 1);
     }
+    return out;
   }
-  return out;
+
+  // 流结束:把残留(无结尾换行的最后一行)取出
+  flush(): string[] {
+    const rest = this.buf;
+    this.buf = '';
+    return rest.trim() ? [rest] : [];
+  }
+}
+
+// 单行 SSE data: → delta.content 字符串;非 content 行返回 undefined
+function parseSseDelta(line: string): string | undefined {
+  if (!line.startsWith('data:')) return undefined;
+  const payload = line.slice(5).trim();
+  if (!payload || payload === '[DONE]') return undefined;
+  try {
+    const obj = JSON.parse(payload) as any;
+    const delta = obj?.choices?.[0]?.delta?.content;
+    return typeof delta === 'string' ? delta : undefined;
+  } catch {
+    return undefined;
+  }
 }

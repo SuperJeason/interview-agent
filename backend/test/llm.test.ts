@@ -120,7 +120,7 @@ describe('LLMService.jsonCall', () => {
 
 describe('LLMService.streamJson', () => {
   it('流式:增量 delta + complete', async () => {
-    // 构造 SSE 流:分 3 段返回 JSON
+    // 构造 OpenAI 兼容 SSE 流:分 3 段返回 JSON
     const full = JSON.stringify({
       action: 'new_question',
       next_question: '流式出的题',
@@ -129,12 +129,14 @@ describe('LLMService.streamJson', () => {
       used_context: false,
       reason: 'r',
     });
+    const sse = (s: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: s } }] })}\n\n`;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const enc = new TextEncoder();
-        controller.enqueue(enc.encode(full.slice(0, 15)));
-        controller.enqueue(enc.encode(full.slice(15, 40)));
-        controller.enqueue(enc.encode(full.slice(40)));
+        controller.enqueue(enc.encode(sse(full.slice(0, 15))));
+        controller.enqueue(enc.encode(sse(full.slice(15, 40))));
+        controller.enqueue(enc.encode(sse(full.slice(40))));
+        controller.enqueue(enc.encode('data: [DONE]\n\n'));
         controller.close();
       },
     });

@@ -17,6 +17,7 @@
     "models": "tsx scripts/download-models.ts",
     "seed": "tsx scripts/seed.ts",
     "verify:kb": "tsx scripts/verify-knowledge.ts",
+    "verify:llm": "tsx scripts/verify-llm.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
