@@ -1,0 +1,28 @@
+# 依赖
+node_modules/
+
+# 构建产物
+dist/
+build/
+
+# 环境变量与密钥(勿提交)
+.env
+.env.*
+!.env.example
+*.pem
+
+# 日志
+*.log
+logs/
+
+# 本地数据与模型缓存(embedder 预下载,见 scripts/download-models.ts)
+data/
+models/
+*.onnx
+
+# 测试与覆盖率
+coverage/
+
+# 系统
+.DS_Store
+Thumbs.db
