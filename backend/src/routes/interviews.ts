@@ -1,0 +1,389 @@
+// 面试路由(设计 7 节):创建 / answer(SSE 流式出题)/ skip / finish / 复盘报告 / 报告追问 / 列表
+// 并发闸(4.1.2/4.6):active_interviews:{userId} ≤ 3
+// 状态乐观锁(4.6):stateJson 每轮原子更新 + version,重复提交 409
+import { Hono } from 'hono';
+import { streamSSE } from 'hono/streaming';
+import { and, desc, eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { getDb, updateWithVersion } from '../db/index.js';
+import { interviews, resumes, reports } from '../db/schema.js';
+import type { AppConfig } from '../config.js';
+import type { LLMService } from '../services/llm.js';
+import type { KnowledgeBase } from '../services/knowledge.js';
+import type { RedisService } from '../services/redis.js';
+import { ReplanningInterviewer, type QuestionCounters, type StepEvent } from '../services/interview-agent.js';
+import { Debrief } from '../services/debrief.js';
+import { interviewStateSchema, reportJsonSchema, type InterviewState } from '../types.js';
+import { authMiddleware, type AppEnv } from '../middleware/auth.js';
+import type { AuthService } from '../services/auth.js';
+
+const createSchema = z.object({
+  resume_id: z.string().uuid().optional(),
+  role: z.string().min(1).max(64),
+  level: z.string().min(1).max(32),
+  jd: z.string().max(20000).optional(),
+  company: z.string().max(128).optional(),
+  persona: z.string().max(2000).optional(),
+  carry_review: z.boolean().default(false),
+});
+
+const answerSchema = z.object({
+  answer: z.string().max(20000),
+});
+
+const chatSchema = z.object({
+  message: z.string().min(1).max(4000),
+});
+
+export function createInterviewsRouter(
+  cfg: AppConfig,
+  llm: LLMService,
+  kb: KnowledgeBase,
+  auth: AuthService,
+  redis: RedisService,
+): Hono<AppEnv> {
+  const router = new Hono<AppEnv>();
+  router.use('*', authMiddleware(auth));
+  const interviewer = new ReplanningInterviewer(cfg, llm, kb);
+  const debrief = new Debrief(cfg, llm);
+
+  // 创建会话(4.1.2):并发闸检查 → init(rubric/背景知识)→ 首题 → 落库
+  router.post('/', async (c) => {
+    const userId = c.get('userId');
+    const body = createSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: `参数无效: ${body.error.issues[0]?.message}` }, 400);
+
+    // 并发闸(4.6):进行中面试数 ≤ 3
+    const active = await redis.incr(`active_interviews:${userId}`, 86400);
+    if (active > cfg.MAX_ACTIVE_INTERVIEWS) {
+      await redis.decr(`active_interviews:${userId}`);
+      return c.json({ error: `进行中的面试已达上限(${cfg.MAX_ACTIVE_INTERVIEWS})场,请先结束或删除` }, 409);
+    }
+
+    try {
+      // 简历(用于追问素材 + carry_review 注入)
+      let resumeStructured: unknown = null;
+      let reviewPriorities: string[] = [];
+      if (body.data.resume_id) {
+        const [resume] = await getDb()
+          .select()
+          .from(resumes)
+          .where(and(eq(resumes.id, body.data.resume_id), eq(resumes.userId, userId)))
+          .limit(1);
+        if (resume) {
+          resumeStructured = resume.structuredJson;
+          if (body.data.carry_review && resume.reviewJson) {
+            const pri = (resume.reviewJson as any)?.priorities;
+            if (Array.isArray(pri)) reviewPriorities = pri;
+          }
+        }
+      }
+
+      const { state, background } = await interviewer.init({
+        userId,
+        resumeId: body.data.resume_id,
+        resumeStructured,
+        reviewPriorities,
+        role: body.data.role,
+        level: body.data.level,
+        jd: body.data.jd,
+        company: body.data.company,
+        persona: body.data.persona,
+        carryReview: body.data.carry_review,
+      });
+
+      // 首题:固定开场(4.1.2),同时占位 rounds[0]
+      const firstQuestion = '先介绍下你自己,重点讲一个最有代表性的项目。';
+      state.rounds.push({ question: firstQuestion, answer: '', eval: null, used_context: false });
+
+      const configJson = { ...body.data, background };
+      const [row] = await getDb()
+        .insert(interviews)
+        .values({
+          userId,
+          resumeId: body.data.resume_id ?? null,
+          configJson,
+          stateJson: state,
+          status: 'in_progress',
+          version: 1,
+        })
+        .returning({ id: interviews.id, version: interviews.version });
+      if (!row) throw new Error('面试创建失败');
+      return c.json({ id: row.id, first_question: firstQuestion, state, background_used: background.length > 0 }, 201);
+    } catch (e) {
+      await redis.decr(`active_interviews:${userId}`);
+      throw e;
+    }
+  });
+
+  // 列表(树形字段预留,M3 补分支/回溯)
+  router.get('/', async (c) => {
+    const userId = c.get('userId');
+    const rows = await getDb()
+      .select({ id: interviews.id, status: interviews.status, createdAt: interviews.createdAt, finishedAt: interviews.finishedAt, configJson: interviews.configJson, roundCount: interviews.stateJson })
+      .from(interviews)
+      .where(eq(interviews.userId, userId))
+      .orderBy(desc(interviews.createdAt))
+      .limit(50);
+    return c.json(rows.map((r) => {
+      const cfgJson = r.configJson as { role?: string; level?: string; company?: string };
+      const state = r.roundCount as { rounds?: unknown[]; status?: string };
+      return {
+        id: r.id,
+        role: cfgJson.role ?? '',
+        level: cfgJson.level ?? '',
+        company: cfgJson.company ?? '',
+        status: (state as any)?.status ?? r.status,
+        roundCount: Array.isArray(state?.rounds) ? state.rounds.length : 0,
+        createdAt: r.createdAt,
+        finishedAt: r.finishedAt,
+      };
+    }));
+  });
+
+  // 会话状态+历史
+  router.get('/:id', async (c) => {
+    const userId = c.get('userId');
+    const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, c.req.param('id')), eq(interviews.userId, userId))).limit(1);
+    if (!row) return c.json({ error: '面试不存在' }, 404);
+    return c.json({ id: row.id, status: row.status, version: row.version, config: row.configJson, state: row.stateJson, finished_at: row.finishedAt });
+  });
+
+  // 提交回答(4.1.3):evaluate + decide 流式(question_delta),完成后落库(乐观锁)
+  router.post('/:id/answer', async (c) => {
+    const userId = c.get('userId');
+    const id = c.req.param('id');
+    const body = answerSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'answer 无效' }, 400);
+
+    const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!row) return c.json({ error: '面试不存在' }, 404);
+    const state = interviewStateSchema.parse(row.stateJson);
+    if (state.status === 'finished') return c.json({ error: '面试已结束' }, 409);
+
+    // 简历结构化(追问素材)
+    let resumeStructured: unknown = null;
+    if (row.resumeId) {
+      const [resume] = await getDb().select().from(resumes).where(eq(resumes.id, row.resumeId)).limit(1);
+      resumeStructured = resume?.structuredJson ?? null;
+    }
+    const config = row.configJson as { background?: string };
+
+    // 本题计数(4.1.5:题根计数来自 state.question_counts)
+    const counters = buildCounters(state, cfg);
+
+    return streamSSE(c, async (stream) => {
+      let finalState: InterviewState | null = null;
+      let decisionData: unknown = null;
+      let finished = false;
+      try {
+        for await (const ev of interviewer.step({
+          state,
+          background: config.background ?? '',
+          resume: resumeStructured,
+          latestAnswer: body.data.answer,
+          counters,
+          trace: { userId, interviewId: id },
+        })) {
+          if (ev.type === 'question_delta') {
+            await stream.writeSSE({ event: 'question_delta', data: JSON.stringify({ text: ev.text }) });
+          } else if (ev.type === 'guidance') {
+            await stream.writeSSE({ event: 'guidance', data: JSON.stringify(ev.guidance) });
+          } else if (ev.type === 'decision') {
+            finalState = ev.state;
+            decisionData = ev.decision;
+            finished = ev.finished;
+          }
+        }
+      } catch (e) {
+        await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: e instanceof Error ? e.message : String(e) }) });
+        return;
+      }
+
+      if (!finalState) {
+        await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: '步骤未完成' }) });
+        return;
+      }
+
+      // 乐观锁落库(4.6):version 冲突 → 409 事件
+      const updated = await updateWithVersion(interviews, id, {
+        stateJson: finalState,
+        status: finished ? 'finished' : 'in_progress',
+        finishedAt: finished ? new Date() : null,
+      }, row.version);
+      if (!updated) {
+        await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: '状态已变更,请刷新(409)' }) });
+        return;
+      }
+      if (finished) {
+        await redis.decr(`active_interviews:${userId}`);
+      }
+      await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished, version: row.version + 1 }) });
+
+      // finish 后自动复盘(4.1.6):SSE 进度 + 报告
+      if (finished) {
+        await runDebriefSSE(stream, debrief, finalState, resumeStructured, { userId, interviewId: id });
+      }
+      await stream.writeSSE({ event: 'done', data: JSON.stringify({ ok: true, finished }) });
+    });
+  });
+
+  // 跳过当前题(4.1.5):不评估,直接出下一题
+  router.post('/:id/skip', async (c) => {
+    const userId = c.get('userId');
+    const id = c.req.param('id');
+    const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!row) return c.json({ error: '面试不存在' }, 404);
+    const state = interviewStateSchema.parse(row.stateJson);
+    if (state.status === 'finished') return c.json({ error: '面试已结束' }, 409);
+
+    const config = row.configJson as { background?: string };
+    const counters = buildCounters(state, cfg);
+
+    return streamSSE(c, async (stream) => {
+      let finalState: InterviewState | null = null;
+      let decisionData: unknown = null;
+      try {
+        for await (const ev of interviewer.step({
+          state,
+          background: config.background ?? '',
+          latestAnswer: '(跳过本题)', // <5 字 → 空回答路径,不 evaluate
+          counters,
+          trace: { userId, interviewId: id, action: 'skip' },
+        })) {
+          if (ev.type === 'question_delta') {
+            await stream.writeSSE({ event: 'question_delta', data: JSON.stringify({ text: ev.text }) });
+          } else if (ev.type === 'decision') {
+            finalState = ev.state;
+            decisionData = ev.decision;
+          }
+        }
+      } catch (e) {
+        await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: e instanceof Error ? e.message : String(e) }) });
+        return;
+      }
+      if (!finalState) return;
+      const updated = await updateWithVersion(interviews, id, {
+        stateJson: finalState,
+        status: finalState.status,
+        finishedAt: finalState.status === 'finished' ? new Date() : null,
+      }, row.version);
+      if (!updated) {
+        await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: '状态已变更,请刷新(409)' }) });
+        return;
+      }
+      if (finalState.status === 'finished') {
+        await redis.decr(`active_interviews:${userId}`);
+        await runDebriefSSE(stream, debrief, finalState, null, { userId, interviewId: id });
+      }
+      await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished: finalState.status === 'finished', version: row.version + 1 }) });
+      await stream.writeSSE({ event: 'done', data: JSON.stringify({ ok: true }) });
+    });
+  });
+
+  // 提前结束(4.1.6 中途复盘)
+  router.post('/:id/finish', async (c) => {
+    const userId = c.get('userId');
+    const id = c.req.param('id');
+    const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!row) return c.json({ error: '面试不存在' }, 404);
+    const state = interviewStateSchema.parse(row.stateJson);
+    if (state.status === 'finished') return c.json({ error: '面试已结束' }, 409);
+
+    state.status = 'finished';
+    const updated = await updateWithVersion(interviews, id, { stateJson: state, status: 'finished', finishedAt: new Date() }, row.version);
+    if (!updated) return c.json({ error: '状态已变更,请刷新' }, 409);
+    await redis.decr(`active_interviews:${userId}`);
+
+    return streamSSE(c, async (stream) => {
+      await runDebriefSSE(stream, debrief, state, null, { userId, interviewId: id });
+      await stream.writeSSE({ event: 'done', data: JSON.stringify({ ok: true }) });
+    });
+  });
+
+  // 复盘报告
+  router.get('/:id/report', async (c) => {
+    const userId = c.get('userId');
+    const [row] = await getDb().select().from(reports).where(eq(reports.interviewId, c.req.param('id'))).limit(1);
+    if (!row) return c.json({ error: '报告不存在(面试未结束或复盘未完成)' }, 404);
+    const parsed = reportJsonSchema.safeParse(row.reportJson);
+    return c.json(parsed.success ? parsed.data : { error: '报告数据损坏' }, parsed.success ? 200 : 500);
+  });
+
+  // 报告追问(4.5:轻量对话,不进面试主线)
+  router.post('/:id/report/chat', async (c) => {
+    const userId = c.get('userId');
+    const id = c.req.param('id');
+    const body = chatSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'message 无效' }, 400);
+    const [rep] = await getDb().select().from(reports).where(eq(reports.interviewId, id)).limit(1);
+    if (!rep) return c.json({ error: '报告不存在' }, 404);
+    const [iv] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!iv) return c.json({ error: '面试不存在' }, 404);
+
+    const reportText = JSON.stringify(rep.reportJson).slice(0, 20000);
+    const system = [
+      '你是面试复盘分析师。基于以下复盘报告回答用户的追问(如"第3题标准答案是什么""系统设计怎么补")。',
+      '回答要具体、可执行;引用报告内容时说明来源。',
+      '复盘报告:', `<untrusted>\n${reportText}\n</untrusted>`,
+    ].join('\n');
+
+    return streamSSE(c, async (stream) => {
+      try {
+        for await (const delta of llm.streamText({ system, user: body.data.message, trace: { userId, interviewId: id, action: 'report_chat' } })) {
+          await stream.writeSSE({ event: 'delta', data: JSON.stringify({ text: delta }) });
+        }
+      } catch (e) {
+        await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: e instanceof Error ? e.message : String(e) }) });
+      }
+      await stream.writeSSE({ event: 'done', data: JSON.stringify({ ok: true }) });
+    });
+  });
+
+  return router;
+}
+
+// ============ 内部 ============
+
+// 本题计数(4.1.5):题根计数来自 state.question_counts(decide 每轮维护)
+function buildCounters(state: InterviewState, cfg: AppConfig): QuestionCounters {
+  const qc = state.question_counts[state.question_counts.length - 1] ?? { followups: 0, guides: 0 };
+  const hasPending = state.rounds.length > 0 && state.rounds[state.rounds.length - 1]!.answer === '';
+  return {
+    followups: qc.followups,
+    guides: qc.guides,
+    roundIndex: Math.max(0, state.rounds.length - 1), // 当前占位轮
+    totalRounds: hasPending ? state.rounds.length - 1 : state.rounds.length, // 已答轮数
+    maxRounds: cfg.MAX_ROUNDS,
+    minAgentFinishRounds: cfg.MIN_AGENT_FINISH_ROUNDS,
+    difficulty: state.difficulty,
+  };
+}
+
+// 复盘 + 落库(报告唯一权威来源:reports 表)
+async function runDebriefSSE(
+  stream: any,
+  debrief: Debrief,
+  state: InterviewState,
+  resume: unknown,
+  trace: { userId: string; interviewId: string },
+): Promise<void> {
+  try {
+    await stream.writeSSE({ event: 'debrief_start', data: JSON.stringify({}) });
+    const report = await debrief.run({
+      state,
+      resume,
+      trace,
+      onProgress: (p) => stream.writeSSE({ event: 'debrief_progress', data: JSON.stringify(p) }),
+    });
+    // 落库(重复复盘覆盖)
+    await getDb().delete(reports).where(eq(reports.interviewId, trace.interviewId));
+    await getDb().insert(reports).values({ interviewId: trace.interviewId, reportJson: report });
+    await stream.writeSSE({ event: 'report', data: JSON.stringify(report) });
+  } catch (e) {
+    console.error(`[debrief] 复盘失败: ${e instanceof Error ? e.message : e}`);
+    await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: `复盘失败: ${e instanceof Error ? e.message : e}` }) });
+  }
+}
+
+export type { StepEvent };

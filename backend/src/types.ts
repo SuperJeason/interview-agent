@@ -71,12 +71,19 @@ export const rubricItemSchema = z.object({
   criteria: z.string(),
   score_anchors: z.object({ '1': z.string(), '3': z.string(), '5': z.string() }),
 });
+export type RubricItem = z.infer<typeof rubricItemSchema>;
+
+export const questionCounterSchema = z.object({
+  followups: z.number().int().min(0).default(0),
+  guides: z.number().int().min(0).default(0),
+});
 
 export const interviewStateSchema = z.object({
   config: interviewConfigSchema,
   rubric: z.array(rubricItemSchema), // 评分卡,init 生成,会话内不变
   directions: z.array(z.string()), // 考察方向,每轮由 agent 动态更新
   difficulty: z.number().int().min(-1).max(1).default(0), // 难度档位(level 偏移)
+  question_counts: z.array(questionCounterSchema).default([{ followups: 0, guides: 0 }]), // 每题根追问/引导计数(4.1.5)
   rounds: z.array(roundSchema),
   tags: z.array(evalTagSchema), // 评估标签累积处,复盘消费
   status: z.enum(['in_progress', 'finished']).default('in_progress'),

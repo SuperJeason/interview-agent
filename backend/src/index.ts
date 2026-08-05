@@ -5,10 +5,12 @@ import { loadConfig } from './config.js';
 import { createDb, getClient } from './db/index.js';
 import { ensureDatabaseSchema } from './db/migrate.js';
 import { RedisService } from './services/redis.js';
+import { KnowledgeBase } from './services/knowledge.js';
 import { AuthService } from './services/auth.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createResumesRouter } from './routes/resumes.js';
 import { createKnowledgeRouter } from './routes/knowledge.js';
+import { createInterviewsRouter } from './routes/interviews.js';
 import type { AppEnv } from './middleware/auth.js';
 import type { LLMService } from './services/llm.js';
 
@@ -46,14 +48,16 @@ async function main(): Promise<void> {
     return c.json({ ok: status === 'ok', status, db: dbOk, redis: redisOk, llm: llm?.providerCount ?? 0, time: new Date().toISOString() });
   });
 
-  // 路由挂载(auth 公开;resumes/knowledge 需登录;interviews/reports 后续里程碑)
+  // 路由挂载(auth 公开;resumes/knowledge/interviews 需登录)
   app.route('/api/auth', createAuthRouter(auth, redis));
   if (llm) {
+    const kb = new KnowledgeBase(cfg);
     app.route('/api/resumes', createResumesRouter(cfg, llm, auth));
     app.route('/api/knowledge', createKnowledgeRouter(cfg, auth));
-    console.log('[routes] /api/resumes + /api/knowledge 已挂载(需登录)');
+    app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, redis));
+    console.log('[routes] /api/resumes + /api/knowledge + /api/interviews 已挂载(需登录)');
   } else {
-    console.warn('[routes] 未配置 LLM provider,简历/知识库路由跳过(配置 .env 后重启即可)');
+    console.warn('[routes] 未配置 LLM provider,业务路由跳过(配置 .env 后重启即可)');
   }
 
   const port = cfg.PORT;

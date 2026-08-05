@@ -68,6 +68,17 @@ export class RedisService {
     }
   }
 
+  // 计数递减(进行中面试数闸释放)
+  async decr(key: string): Promise<number> {
+    try {
+      const n = await this.client.decr(key);
+      if (n <= 0) await this.client.del(key);
+      return n;
+    } catch {
+      return 0;
+    }
+  }
+
   // hash 字段自增(用量统计 usage:{userId}:{YYYY-MM})
   async hincrby(key: string, field: string, by = 1): Promise<void> {
     try {
