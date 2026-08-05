@@ -131,7 +131,7 @@ export default function Layout() {
           {/* ---------- 展开态 ---------- */}
           <div className={cn('flex h-full w-64 flex-col', collapsed && 'md:hidden')}>
             {/* 顶行:品牌 + 折叠开关(open-webui 同款) */}
-            <div className="flex items-center gap-1 px-3 pb-1 pt-3">
+            <div className="flex items-center gap-1 px-3 pb-2 pt-4">
               <NavLink
                 to="/interviews"
                 aria-label="面试助手"
@@ -150,10 +150,10 @@ export default function Layout() {
             </div>
 
             {/* 新建面试 + 搜索会话(全模块常显) */}
-            <div className="flex flex-col gap-1.5 px-2 pb-2.5">
+            <div className="flex flex-col gap-2 px-2.5 pt-1 pb-3">
                 <button
                   onClick={() => nav('/interviews?new=1')}
-                  className="btn-seal flex h-9 shrink-0 items-center gap-2 rounded-lg bg-primary px-3 text-[13px] font-semibold text-primary-foreground transition-all hover:bg-primary/90 active:translate-y-px"
+                  className="flex h-9 shrink-0 items-center gap-2 rounded-lg bg-gradient-to-br from-primary to-blue-500 px-3 text-[13px] font-semibold text-primary-foreground shadow-[inset_0_1px_0_0_color-mix(in_oklch,white_16%,transparent),0_2px_10px_-4px_color-mix(in_oklch,var(--primary)_55%,transparent),0_6px_16px_-8px_color-mix(in_oklch,var(--primary)_35%,transparent)] transition-all duration-200 ease-out hover:-translate-y-px hover:brightness-110 hover:shadow-[inset_0_1px_0_0_color-mix(in_oklch,white_22%,transparent),0_3px_14px_-4px_color-mix(in_oklch,var(--primary)_65%,transparent),0_8px_20px_-8px_color-mix(in_oklch,var(--primary)_45%,transparent)] active:translate-y-0 active:scale-[0.97] dark:from-blue-400 dark:to-blue-600"
                 >
                   <Plus className="size-4" strokeWidth={2.4} />
                   新建面试

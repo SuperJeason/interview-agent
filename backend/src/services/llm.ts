@@ -214,7 +214,10 @@ export class LLMService {
           const handleLine = (line: string): StreamEvent[] => {
             const delta = parseSseDelta(line);
             if (delta === undefined) return [];
-            return parser.feed(delta).map((ev) => {
+            const events: StreamEvent[] = [];
+            // 思考过程增量(reasoning_content)独立透传,不参与 JSON 解析
+            if (delta.reasoning) events.push({ type: 'reasoning', text: delta.reasoning });
+            for (const ev of parser.feed(delta.content ?? '')) {
               if (ev.type === 'complete') {
                 const parsed = opts.schema.safeParse(ev.data);
                 if (!parsed.success) {
@@ -223,8 +226,9 @@ export class LLMService {
                 }
                 this.emit({ provider: provider.id, model, kind: 'stream', ok: true, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, trace: opts.trace });
               }
-              return ev;
-            });
+              events.push(ev);
+            }
+            return events;
           };
           for await (const chunk of res) {
             for (const line of lines.feed(decoder.decode(chunk, { stream: true }))) {
@@ -255,7 +259,10 @@ export class LLMService {
 
   // ============ 纯文本流式 ============
 
-  async *streamText(opts: Omit<JsonCallOptions<z.ZodType>, 'schema'> & { system: string }): AsyncGenerator<string> {
+  async *streamText(
+    opts: Omit<JsonCallOptions<z.ZodType>, 'schema'> & { system: string },
+    onReasoning?: (text: string) => void, // 思考过程增量回调(reasoning_content),不改变 yield 语义
+  ): AsyncGenerator<string> {
     const started = Date.now();
     for (const provider of this.providers) {
       const model = opts.model ?? provider.defaultModel;
@@ -266,14 +273,20 @@ export class LLMService {
           const res = await this.requestStream(provider, body, opts.signal);
           const decoder = new TextDecoder();
           const lines = new SseLineBuffer();
+          const handleLine = (line: string): string | undefined => {
+            const delta = parseSseDelta(line);
+            if (delta === undefined) return undefined;
+            if (delta.reasoning) onReasoning?.(delta.reasoning);
+            return delta.content ?? undefined;
+          };
           for await (const chunk of res) {
             for (const line of lines.feed(decoder.decode(chunk, { stream: true }))) {
-              const delta = parseSseDelta(line);
+              const delta = handleLine(line);
               if (delta !== undefined) yield delta;
             }
           }
           for (const line of lines.flush()) {
-            const delta = parseSseDelta(line);
+            const delta = handleLine(line);
             if (delta !== undefined) yield delta;
           }
           this.emit({ provider: provider.id, model, kind: 'stream', ok: true, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, trace: opts.trace });
@@ -424,15 +437,21 @@ class SseLineBuffer {
   }
 }
 
-// 单行 SSE data: → delta.content 字符串;非 content 行返回 undefined
-function parseSseDelta(line: string): string | undefined {
+// 单行 SSE data: → { content, reasoning } 增量;非 content/reasoning 行返回 undefined
+// reasoning_content: DeepSeek 系思考字段(open-webui 式思考块的数据源);OpenAI o1 系为 reasoning
+function parseSseDelta(line: string): { content?: string; reasoning?: string } | undefined {
   if (!line.startsWith('data:')) return undefined;
   const payload = line.slice(5).trim();
   if (!payload || payload === '[DONE]') return undefined;
   try {
     const obj = JSON.parse(payload) as any;
-    const delta = obj?.choices?.[0]?.delta?.content;
-    return typeof delta === 'string' ? delta : undefined;
+    const delta = obj?.choices?.[0]?.delta;
+    if (!delta) return undefined;
+    const out: { content?: string; reasoning?: string } = {};
+    if (typeof delta.content === 'string') out.content = delta.content;
+    const rc = delta.reasoning_content ?? delta.reasoning;
+    if (typeof rc === 'string' && rc.length > 0) out.reasoning = rc;
+    return out.content !== undefined || out.reasoning !== undefined ? out : undefined;
   } catch {
     return undefined;
   }

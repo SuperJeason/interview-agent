@@ -56,6 +56,7 @@ export interface StepOptions {
 
 export type StepEvent =
   | { type: 'eval_done'; eval: AnswerEval | null }
+  | { type: 'thinking'; text: string } // 面试官思考过程(reasoning_content 流式透传,open-webui 式折叠块)
   | { type: 'question_delta'; text: string }
   | { type: 'guidance'; guidance: Guidance }
   | { type: 'decision'; decision: AgentDecision; state: InterviewState; finished: boolean };
@@ -158,13 +159,17 @@ export class ReplanningInterviewer {
     // ② 轮级检索(4.4:题面 + 回答双路,top-4 ≤1000 tokens)
     const refCtx = await this.searchRoundContext(opts);
 
-    // ③ decide(独立调用,流式)
+    // ③ decide(独立调用,流式;reasoning 透传为 thinking,complete 时带回落库)
     let decision: AgentDecision | null = null;
+    let reasoning = '';
     for await (const ev of this.decide({ ...opts, empty, refCtx })) {
       if (ev.type === 'complete') {
         decision = ev.data as AgentDecision;
+        reasoning = ev.reasoning ?? '';
         // 安全网修正(4.1.5,代码强制)
         decision = applySafetyNet(decision, opts.counters);
+      } else if (ev.type === 'thinking') {
+        yield { type: 'thinking', text: ev.text };
       } else if (ev.type === 'delta') {
         yield { type: 'question_delta', text: ev.value ?? '' };
       }
@@ -186,11 +191,14 @@ export class ReplanningInterviewer {
     if (decision.action === 'followup') qc.followups += 1;
     else if (decision.action === 'guide') qc.guides += 1;
     // 新题/追问 → 追加下一轮占位(每轮独立记录 question/answer;guide 题目不变,用户再答覆盖当前轮)
+    // 思考过程(4.x):挂在被生成的那道题上(刷新后回看);guide/finish 无新题,挂当前轮
     if (decision.next_question?.trim() && (decision.action === 'followup' || decision.action === 'new_question')) {
-      state.rounds.push({ question: decision.next_question, answer: '', eval: null, used_context: false });
+      state.rounds.push({ question: decision.next_question, answer: '', eval: null, used_context: false, reasoning: reasoning || undefined });
       if (decision.action === 'new_question') {
         state.question_counts.push({ followups: 0, guides: 0 }); // 新题根
       }
+    } else if (reasoning && currentRound) {
+      currentRound.reasoning = reasoning;
     }
     if (evalRec?.tags) {
       state.tags.push(...evalRec.tags.map((t) => ({ ...t, round_index: roundIndex })));
@@ -250,7 +258,10 @@ export class ReplanningInterviewer {
   }
 
   // decide(4.1.3 ② / 4.1.7):戴着人设、拿着简历与知识库、看着全部对话原文——但看不见任何分数
-  private async *decide(opts: StepOptions & { empty: boolean; refCtx: string }): AsyncGenerator<{ type: 'delta' | 'complete'; path?: string; value?: string; data?: unknown }> {
+  private async *decide(opts: StepOptions & { empty: boolean; refCtx: string }): AsyncGenerator<
+    | { type: 'delta' | 'complete'; path?: string; value?: string; data?: unknown; reasoning?: string }
+    | { type: 'thinking'; text: string }
+  > {
     const { state, background, latestAnswer, empty, refCtx } = opts;
     const persona = loadInterviewerPersona(state.config.role)
       .replace(/\{company\}/g, state.config.company || '该公司')
@@ -301,6 +312,7 @@ export class ReplanningInterviewer {
       '请基于以上内容决策。',
     ].join('\n');
 
+    let reasoningBuf = '';
     for await (const ev of this.llm.streamJson({
       system,
       user,
@@ -310,8 +322,14 @@ export class ReplanningInterviewer {
       trace: { ...opts.trace, action: 'decide' },
       signal: opts.signal,
     })) {
-      if (ev.type === 'delta') yield { type: 'delta', path: ev.path, value: ev.value };
-      else yield { type: 'complete', data: ev.data };
+      if (ev.type === 'reasoning') {
+        reasoningBuf += ev.text;
+        yield { type: 'thinking', text: ev.text };
+      } else if (ev.type === 'delta') {
+        yield { type: 'delta', path: ev.path, value: ev.value };
+      } else {
+        yield { type: 'complete', data: ev.data, reasoning: reasoningBuf };
+      }
     }
   }
 }

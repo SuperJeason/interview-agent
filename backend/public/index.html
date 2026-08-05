@@ -164,14 +164,29 @@ async function send() {
   $('status').textContent = '面试官思考中(评估 + 出题)…';
   const body = addMsg('ai', '', '面试官');
   let nextText = '';
+  let thinkingBuf = '';
+  const thinkingEl = () => {
+    // 思考内容:紧随 AI 气泡前插入一个折叠行(简易实现,仅 debug 页用)
+    let el = document.getElementById('thinking-line');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'thinking-line';
+      el.style.cssText = 'margin:2px 0 6px;font-size:12px;color:#8a8f98;cursor:pointer;white-space:pre-wrap;';
+      body.parentElement.insertBefore(el, body);
+    }
+    el.textContent = '💭 思考中… ' + thinkingBuf.slice(-60);
+    el.title = thinkingBuf;
+    return el;
+  };
   await ssePost(`/interviews/${ivId}/answer`, { answer: text }, {
-    question_delta: (d) => { nextText += d.text; body.textContent = nextText; body.classList.add('cursor'); $('chat').scrollTop = $('chat').scrollHeight; },
+    question_delta: (d) => { nextText += d.text; body.textContent = nextText; body.classList.add('cursor'); $('chat').scrollTop = $('chat').scrollHeight; const el = document.getElementById('thinking-line'); if (el) el.textContent = '💭 ' + thinkingBuf; },
+    thinking_delta: (d) => { thinkingBuf += d.text; thinkingEl(); },
     guidance: (g) => { body.classList.remove('cursor'); addMsg('guide', g.content, '面试官引导'); },
     decision: () => {},
     report: (r) => { body.classList.remove('cursor'); showReport(r); },
     debrief_progress: (p) => { $('status').textContent = '复盘: ' + p.label + ' ' + p.percent + '%'; },
     error: (e) => { body.classList.remove('cursor'); $('status').textContent = '错误: ' + e.error; },
-    done: () => { body.classList.remove('cursor'); $('status').textContent = '等待你的回答…'; },
+    done: () => { body.classList.remove('cursor'); $('status').textContent = '等待你的回答…'; const el = document.getElementById('thinking-line'); if (el) el.textContent = '💭 ' + thinkingBuf; },
   });
   streaming = false;
   if (!nextText) { /* guide/finish 场景,无新题 */ }
@@ -184,6 +199,7 @@ async function skipQ() {
   let nextText = '';
   await ssePost(`/interviews/${ivId}/skip`, {}, {
     question_delta: (d) => { nextText += d.text; body.textContent = nextText; },
+    thinking_delta: (d) => { const el = document.getElementById('thinking-line'); if (el) el.textContent = '💭 ' + d.text; },
     guidance: (g) => addMsg('guide', g.content, '面试官引导'),
     report: (r) => showReport(r),
     debrief_progress: (p) => { $('status').textContent = '复盘: ' + p.label; },

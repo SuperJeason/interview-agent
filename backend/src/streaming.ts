@@ -4,6 +4,7 @@
 
 export type StreamEvent =
   | { type: 'delta'; path: string; value: string }
+  | { type: 'reasoning'; text: string } // 思考过程增量(reasoning_content,open-webui 式折叠块展示)
   | { type: 'complete'; data: unknown };
 
 export class JsonIncrementalParser {
