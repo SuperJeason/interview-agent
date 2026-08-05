@@ -1,25 +1,39 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Plus } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Plus, MessagesSquare, FileText, History, ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
-import { Badge } from '@/components/ui/badge'
-import { ScrollArea } from '@/components/ui/scroll-area'
+import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select'
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog'
 import { api, ApiError } from '@/lib/api'
 import type { InterviewListItem, ResumeListItem } from '@/lib/types'
 import { toast } from 'sonner'
+import Brand from '@/components/app/Brand'
 
+const ROLE_OPTIONS = [
+  { value: 'backend', label: '后端 backend' },
+  { value: 'frontend', label: '前端 frontend' },
+  { value: 'algo', label: '算法 algo' },
+  { value: 'product', label: '产品 product' },
+]
+
+// 会话入口页:有会话 → 直达最近一场(侧边栏承担列表);无会话 → 引导新建。
+// ?new=1(侧边栏「新建面试」)→ 打开创建弹窗。
 export default function InterviewList() {
   const [list, setList] = useState<InterviewListItem[]>([])
+  const [loading, setLoading] = useState(true)
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [resumes, setResumes] = useState<ResumeListItem[]>([])
   const nav = useNavigate()
+  const [params, setParams] = useSearchParams()
 
   // 表单
   const [fRole, setFRole] = useState('backend')
@@ -29,18 +43,36 @@ export default function InterviewList() {
   const [fResume, setFResume] = useState('')
   const [fCarry, setFCarry] = useState(false)
 
-  const loadList = useCallback(async () => {
+  const load = useCallback(async () => {
     try {
       setList(await api<InterviewListItem[]>('/interviews'))
-    } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : '加载列表失败')
+    } catch {
+      /* 静默 */
+    } finally {
+      setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    loadList()
+    load()
     api<ResumeListItem[]>('/resumes').then(setResumes).catch(() => {})
-  }, [loadList])
+  }, [load])
+
+  // ?new=1 → 打开创建弹窗(不重定向)
+  useEffect(() => {
+    if (params.get('new') === '1') {
+      setOpen(true)
+      setParams({}, { replace: true })
+    }
+  }, [params, setParams])
+
+  // 有会话且未在新建流程 → 直达最近一场(进行中优先)
+  useEffect(() => {
+    if (loading || open) return
+    if (list.length === 0) return
+    const target = list.find((s) => s.status === 'in_progress') ?? list[0]!
+    nav(`/interviews/${target.id}`, { replace: true })
+  }, [loading, list, open, nav])
 
   async function create() {
     setCreating(true)
@@ -66,96 +98,107 @@ export default function InterviewList() {
     }
   }
 
+  // 引导页(无会话或新建流程中)
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between border-b border-border px-6 py-4">
+    <div className="flex h-full flex-col items-center justify-center gap-8 px-6">
+      <div className="flex flex-col items-center gap-4 text-center">
+        <Brand showText={false} className="scale-125" />
         <div>
-          <h1 className="text-lg font-semibold">模拟面试</h1>
-          <p className="text-sm text-muted-foreground">选择一场面试继续,或新建一场</p>
+          <h1 className="font-display text-[26px] font-semibold tracking-tight">开始你的面试练习</h1>
+          <p className="mt-2 max-w-md text-[13px] leading-relaxed text-muted-foreground">
+            AI 面试官按岗位与 JD 定制评分卡,一题一题追问,结束后生成复盘报告。
+            左侧「会话」列表可随时回到任意一场。
+          </p>
         </div>
-        <Button onClick={() => setOpen(true)}>
-          <Plus /> 新建面试
+        <Button size="lg" className="btn-seal rounded-xl bg-primary px-5 font-semibold hover:bg-primary/90" onClick={() => setOpen(true)}>
+          <Plus className="size-4" strokeWidth={2.5} />
+          新建面试
         </Button>
       </div>
-      <ScrollArea className="flex-1">
-        <div className="grid grid-cols-1 gap-3 p-6 md:grid-cols-2 xl:grid-cols-3">
-          {list.length === 0 && (
-            <p className="col-span-full py-16 text-center text-sm text-muted-foreground">
-              还没有面试。点右上角"新建面试"开始第一场陪练。
-            </p>
-          )}
-          {list.map((iv) => (
-            <button
-              key={iv.id}
-              onClick={() => nav(`/interviews/${iv.id}`)}
-              className="flex flex-col gap-2 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-primary/50"
-            >
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold">{iv.role || '未知岗位'}</span>
-                <span className="text-xs text-muted-foreground">{iv.level}</span>
-                <Badge variant={iv.status === 'finished' ? 'secondary' : 'default'} className="ml-auto">
-                  {iv.status === 'finished' ? '已结束' : '进行中'}
-                </Badge>
-              </div>
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span>{iv.roundCount} 轮</span>
-                {iv.company && <span>· {iv.company}</span>}
-              </div>
-              <span className="text-xs text-muted-foreground">{new Date(iv.createdAt).toLocaleString()}</span>
-            </button>
-          ))}
-        </div>
-      </ScrollArea>
+
+      <div className="grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-3">
+        {[
+          { icon: MessagesSquare, title: '模拟面试', desc: '按 JD 出题,逐题追问', to: '/interviews' },
+          { icon: FileText, title: '简历诊断', desc: '逐条审查与改写建议', to: '/resumes' },
+          { icon: History, title: '历史报告', desc: '复盘报告随时回看', to: '/history' },
+        ].map((f) => (
+          <button
+            key={f.to}
+            onClick={() => nav(f.to)}
+            className="paper-card paper-card-hover group flex flex-col gap-2.5 rounded-xl p-4 text-left"
+          >
+            <span className="flex size-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <f.icon className="size-4" />
+            </span>
+            <span className="text-sm font-semibold">{f.title}</span>
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              {f.desc}
+              <ArrowRight className="size-3 opacity-0 transition-opacity group-hover:opacity-100" />
+            </span>
+          </button>
+        ))}
+      </div>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <DialogContent className="rounded-xl">
           <DialogHeader>
-            <DialogTitle>新建面试</DialogTitle>
+            <DialogTitle className="tracking-tight">新建面试</DialogTitle>
             <DialogDescription>评分卡按岗位 + JD 定制,可携带简历与诊断结果</DialogDescription>
           </DialogHeader>
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-1.5">
-                <Label>岗位</Label>
-                <select value={fRole} onChange={(e) => setFRole(e.target.value)} className="rounded-md border border-input bg-background px-3 py-2 text-sm">
-                  <option value="backend">后端 backend</option>
-                  <option value="frontend">前端 frontend</option>
-                  <option value="algo">算法 algo</option>
-                  <option value="product">产品 product</option>
-                </select>
+                <Label className="text-[13px]">岗位</Label>
+                <Select value={fRole} onValueChange={setFRole}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ROLE_OPTIONS.map((r) => (
+                      <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label>职级</Label>
-                <Input value={fLevel} onChange={(e) => setFLevel(e.target.value)} />
+                <Label className="text-[13px]">职级</Label>
+                <Input value={fLevel} onChange={(e) => setFLevel(e.target.value)} className="h-9 rounded-lg" />
               </div>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label>公司(可选)</Label>
-              <Input value={fCompany} onChange={(e) => setFCompany(e.target.value)} placeholder="如:字节跳动" />
+              <Label className="text-[13px]">公司(可选)</Label>
+              <Input value={fCompany} onChange={(e) => setFCompany(e.target.value)} placeholder="如:字节跳动" className="h-9 rounded-lg" />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label>JD(可选,影响评分卡与出题)</Label>
-              <Textarea value={fJd} onChange={(e) => setFJd(e.target.value)} rows={4} placeholder="粘贴目标岗位 JD" />
+              <Label className="text-[13px]">JD(可选,影响评分卡与出题)</Label>
+              <Textarea value={fJd} onChange={(e) => setFJd(e.target.value)} rows={4} placeholder="粘贴目标岗位 JD" className="rounded-lg" />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label>简历(可选,追问素材)</Label>
-              <select value={fResume} onChange={(e) => setFResume(e.target.value)} className="rounded-md border border-input bg-background px-3 py-2 text-sm">
-                <option value="">不使用简历</option>
-                {resumes.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.filename} v{r.version}
-                  </option>
-                ))}
-              </select>
+              <Label className="text-[13px]">简历(可选,追问素材)</Label>
+              <Select value={fResume || 'none'} onValueChange={(v) => setFResume(v === 'none' ? '' : v)}>
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="不使用简历" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">不使用简历</SelectItem>
+                  {resumes.map((r) => (
+                    <SelectItem key={r.id} value={r.id}>
+                      {r.filename} v{r.version}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={fCarry} onChange={(e) => setFCarry(e.target.checked)} />
+            <label className="flex cursor-pointer items-center gap-2 text-[13px]">
+              <Checkbox checked={fCarry} onCheckedChange={(c) => setFCarry(!!c)} />
               携带简历诊断(优先考察短板)
             </label>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>取消</Button>
-            <Button onClick={create} disabled={creating}>{creating ? '生成评分卡中…' : '开始面试'}</Button>
+            <Button variant="outline" onClick={() => setOpen(false)} className="rounded-lg">取消</Button>
+            <Button onClick={create} disabled={creating} className="btn-seal rounded-lg bg-primary hover:bg-primary/90">
+              {creating ? '生成评分卡中…' : '开始面试'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

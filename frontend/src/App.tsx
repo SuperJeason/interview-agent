@@ -8,6 +8,8 @@ import ResumeList from '@/pages/ResumeList'
 import ResumeDetail from '@/pages/ResumeDetail'
 import HistoryList from '@/pages/HistoryList'
 import HistoryDetail from '@/pages/HistoryDetail'
+import Memory from '@/pages/Memory'
+import Settings from '@/pages/Settings'
 
 // 入口分层:登录独立;主布局下三模块各"列表 → 详情"两级
 export default function App() {
@@ -24,6 +26,8 @@ export default function App() {
           <Route path="/resumes/:id" element={<ResumeDetail />} />
           <Route path="/history" element={<HistoryList />} />
           <Route path="/history/:id" element={<HistoryDetail />} />
+          <Route path="/memory" element={<Memory />} />
+          <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/interviews" replace />} />
         </Route>
       </Routes>

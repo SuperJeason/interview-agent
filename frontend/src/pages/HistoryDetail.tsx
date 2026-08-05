@@ -1,12 +1,19 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, FileText } from 'lucide-react'
+import {
+  ArrowLeft, FileText, Target, BookOpen, TrendingUp, Sparkles, CheckCircle2,
+  ChevronDown, Lightbulb,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { api, ApiError } from '@/lib/api'
 import type { ReportJson } from '@/lib/types'
 import { toast } from 'sonner'
+import ScoreRing from '@/components/app/ScoreRing'
+import DimensionBar from '@/components/app/DimensionBar'
+
+const SEVERITY_LABEL: Record<string, string> = { high: '严重', med: '中等', low: '轻微' }
 
 export default function HistoryDetail() {
   const { id } = useParams()
@@ -27,88 +34,165 @@ export default function HistoryDetail() {
   if (notFound) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4">
+        <div className="flex size-14 items-center justify-center rounded-xl border border-border bg-muted text-muted-foreground">
+          <FileText className="size-6" strokeWidth={1.8} />
+        </div>
         <p className="text-sm text-muted-foreground">该面试还没有复盘报告(未结束或复盘失败)</p>
-        <Button variant="outline" onClick={() => nav('/history')}>← 返回列表</Button>
+        <Button variant="outline" onClick={() => nav('/history')} className="rounded-lg">
+          <ArrowLeft className="size-4" /> 返回列表
+        </Button>
       </div>
     )
   }
   if (!report) {
-    return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">加载中…</div>
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3">
+        <div className="h-4 w-40 animate-pulse rounded-full bg-muted" />
+        <div className="h-4 w-56 animate-pulse rounded-full bg-muted/60" />
+      </div>
+    )
   }
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-3 border-b border-border px-4 py-2 text-sm">
-        <Button variant="ghost" size="sm" onClick={() => nav('/history')}>
-          <ArrowLeft /> 列表
+      {/* 头部 */}
+      <div className="flex items-center gap-2 border-b border-border/80 bg-background/80 px-3 py-2.5 backdrop-blur-sm md:px-4">
+        <Button variant="ghost" size="sm" onClick={() => nav('/history')} className="text-muted-foreground">
+          <ArrowLeft className="size-4" /> 列表
         </Button>
+        <span className="mx-1 h-4 w-px bg-border" />
         <FileText className="size-4 text-primary" />
-        <h2 className="font-semibold">复盘报告 · 总分 {report.overall_score}</h2>
+        <h2 className="font-display font-semibold tracking-tight">复盘报告</h2>
+        <Badge variant="outline" className="tnum ml-auto text-[10px]">
+          总分 {report.overall_score}
+        </Badge>
       </div>
+
       <ScrollArea className="flex-1">
-        <div className="mx-auto flex max-w-3xl flex-col gap-4 p-6">
-          <div className="rounded-xl border border-border bg-card p-4">
-            <h3 className="mb-3 text-sm font-medium">维度评分</h3>
-            {report.dimensions.map((d) => (
-              <div key={d.name} className="mb-2">
-                <div className="flex justify-between text-xs">
-                  <span>{d.name}</span>
-                  <span className="text-muted-foreground">{d.score}/5</span>
-                </div>
-                <div className="mt-1 h-1.5 rounded bg-muted">
-                  <div className="h-full rounded bg-primary" style={{ width: `${(d.score / 5) * 100}%` }} />
-                </div>
-                {d.summary && <p className="mt-1 text-xs text-muted-foreground">{d.summary}</p>}
-              </div>
-            ))}
-          </div>
-          <div className="rounded-xl border border-border bg-card p-4">
-            <h3 className="mb-3 text-sm font-medium">逐题复盘</h3>
-            {report.question_reviews.map((q) => (
-              <details key={q.qid} className="mb-2 rounded-lg border border-border p-3">
-                <summary className="cursor-pointer text-sm">第{q.qid}题 · {q.comment.slice(0, 36)}…</summary>
-                <div className="mt-2 flex flex-col gap-2 text-sm">
-                  <p className="text-xs text-muted-foreground">{q.question}</p>
-                  <p className="text-muted-foreground">{q.comment}</p>
-                  <p className="text-primary">💡 改进: {q.improvement}</p>
-                  <p className="text-emerald-500">📖 参考回答: {q.reference_answer}</p>
-                </div>
-              </details>
-            ))}
-          </div>
-          <div className="rounded-xl border border-border bg-card p-4">
-            <h3 className="mb-3 text-sm font-medium">问题清单</h3>
-            {report.issues.map((i, idx) => (
-              <div key={idx} className="mb-3 border-b border-border pb-3 last:border-0">
-                <Badge variant={i.severity === 'high' ? 'destructive' : i.severity === 'med' ? 'secondary' : 'outline'} className="mr-2 text-[10px]">
-                  {i.severity}
-                </Badge>
-                <span className="text-sm font-medium">{i.topic}</span>
-                <p className="mt-1 text-xs text-muted-foreground">{i.evidence}</p>
-                {i.suggestion && <p className="mt-1 text-xs text-primary">建议: {i.suggestion}</p>}
-              </div>
-            ))}
-          </div>
-          <div className="rounded-xl border border-border bg-card p-4">
-            <h3 className="mb-3 text-sm font-medium">亮点</h3>
-            <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-muted-foreground">
-              {report.highlights.map((h, i) => (
-                <li key={i}>✦ {h}</li>
+        <div className="mx-auto flex max-w-3xl flex-col gap-4 p-4 md:p-6">
+          {/* 总分 + 维度 */}
+          <div className="grid gap-4 md:grid-cols-[auto_1fr]">
+            <div className="paper-card flex items-center justify-center p-6">
+              <ScoreRing score={report.overall_score} />
+            </div>
+            <div className="paper-card flex flex-col gap-4 p-6">
+              <h3 className="flex items-center gap-2 text-sm font-semibold">
+                <Target className="size-4 text-primary" />
+                维度评分
+              </h3>
+              {report.dimensions.map((d) => (
+                <DimensionBar key={d.name} name={d.name} score={d.score} summary={d.summary} />
               ))}
-            </ul>
+            </div>
           </div>
-          <div className="rounded-xl border border-border bg-card p-4">
-            <h3 className="mb-2 text-sm font-medium">改进计划</h3>
-            <ul className="flex list-disc flex-col gap-1.5 pl-5 text-sm text-muted-foreground">
-              {report.action_plan.map((a, i) => (
-                <li key={i}>→ {a}</li>
+
+          {/* 逐题复盘 */}
+          <div className="paper-card p-6">
+            <h3 className="mb-4 flex items-center gap-2 text-sm font-semibold">
+              <BookOpen className="size-4 text-primary" />
+              逐题复盘
+            </h3>
+            <div className="flex flex-col gap-2.5">
+              {report.question_reviews.map((q) => (
+                <details
+                  key={q.qid}
+                  className="group rounded-xl border border-border/80 bg-background/50 transition-colors hover:border-primary/30 open:border-primary/30"
+                >
+                  <summary className="flex cursor-pointer items-center gap-2 px-4 py-3 text-[13px] font-medium [&::-webkit-details-marker]:hidden">
+                    <span className="tnum flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/[0.07] text-[11px] font-semibold text-primary">
+                      {q.qid}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{q.question || q.comment.slice(0, 40)}</span>
+                    <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-open:rotate-180" />
+                  </summary>
+                  <div className="flex flex-col gap-2.5 border-t border-border/70 px-4 py-3.5 text-[13px] leading-relaxed">
+                    {q.question && <p className="text-muted-foreground">{q.question}</p>}
+                    <p>{q.comment}</p>
+                    <p className="flex items-start gap-1.5 text-primary">
+                      <Lightbulb className="mt-0.5 size-3.5 shrink-0" />
+                      改进: {q.improvement}
+                    </p>
+                    <p className="flex items-start gap-1.5 text-emerald-700 dark:text-emerald-400">
+                      <BookOpen className="mt-0.5 size-3.5 shrink-0" />
+                      参考回答: {q.reference_answer}
+                    </p>
+                  </div>
+                </details>
               ))}
-            </ul>
+            </div>
           </div>
+
+          {/* 问题清单 */}
+          <div className="paper-card p-6">
+            <h3 className="mb-4 flex items-center gap-2 text-sm font-semibold">
+              <TrendingUp className="size-4 text-primary" />
+              问题清单
+            </h3>
+            <div className="flex flex-col gap-3">
+              {report.issues.map((i, idx) => (
+                <div key={idx} className="rounded-xl border border-border/80 bg-background/50 p-4">
+                  <div className="flex items-center gap-2">
+                    <Badge
+                      variant={i.severity === 'high' ? 'destructive' : i.severity === 'med' ? 'secondary' : 'outline'}
+                      className="text-[10px]"
+                    >
+                      {SEVERITY_LABEL[i.severity] ?? i.severity}
+                    </Badge>
+                    <span className="text-[13px] font-medium">{i.topic}</span>
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{i.evidence}</p>
+                  {i.suggestion && <p className="mt-1.5 text-xs text-primary">建议: {i.suggestion}</p>}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 亮点 */}
+          {report.highlights.length > 0 && (
+            <div className="paper-card p-6">
+              <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+                <Sparkles className="size-4 text-primary" />
+                亮点
+              </h3>
+              <ul className="flex flex-col gap-2">
+                {report.highlights.map((h, i) => (
+                  <li key={i} className="flex items-start gap-2 text-[13px] text-muted-foreground">
+                    <Sparkles className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                    {h}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* 改进计划 */}
+          {report.action_plan.length > 0 && (
+            <div className="paper-card p-6">
+              <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+                <CheckCircle2 className="size-4 text-primary" />
+                改进计划
+              </h3>
+              <ul className="flex flex-col gap-2">
+                {report.action_plan.map((a, i) => (
+                  <li key={i} className="flex items-start gap-2 text-[13px] text-muted-foreground">
+                    <span className="tnum mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-primary/[0.07] text-[11px] font-semibold text-primary">
+                      {i + 1}
+                    </span>
+                    {a}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* 简历反馈 */}
           {report.resume_feedback && (
-            <div className="rounded-xl border border-border bg-card p-4">
-              <h3 className="mb-2 text-sm font-medium">简历反馈</h3>
-              <p className="text-sm text-muted-foreground">{report.resume_feedback}</p>
+            <div className="paper-card p-6">
+              <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
+                <FileText className="size-4 text-primary" />
+                简历反馈
+              </h3>
+              <p className="text-[13px] leading-relaxed text-muted-foreground">{report.resume_feedback}</p>
             </div>
           )}
         </div>

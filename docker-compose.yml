@@ -78,6 +78,8 @@ services:
     restart: unless-stopped
     working_dir: /app
     command: sh -c "npm install --no-audit --no-fund && npm run dev -- --host 0.0.0.0"
+    environment:
+      VITE_PROXY_TARGET: http://backend:3000 # dev 直连端口时 /api 代理指向容器内后端
     ports:
       - "127.0.0.1:10029:5173" # Caddy → / 走 Vite(含 HMR ws)
     volumes:

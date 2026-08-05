@@ -1,19 +1,71 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Send, SkipForward, Square, FileText, MessageSquare } from 'lucide-react'
+import {
+  ArrowLeft, Send, SkipForward, Square, FileText, MessageSquare, Bot, Lightbulb,
+  BookOpen, ChevronDown, CheckCircle2, Sparkles, Target, TrendingUp, Loader2, ClipboardCheck,
+  GitFork, Copy, Check,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+} from '@/components/ui/dialog'
 import { api, ssePost, ApiError } from '@/lib/api'
 import type { InterviewState, ReportJson, Round } from '@/lib/types'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import ScoreRing from '@/components/app/ScoreRing'
+import DimensionBar from '@/components/app/DimensionBar'
+import ThinkingBlock from '@/components/app/ThinkingBlock'
 
 interface Msg {
   kind: 'user' | 'ai' | 'guide'
   text: string
+  round?: number // AI 历史消息对应的轮次索引(用于消息级 fork)
+  initial?: boolean // 引导前的初次回答(弱化展示)
+  reasoning?: string // 该题对应的思考过程(已落库,重建消息时挂载)
+}
+
+/** 面试官标识:蓝色圆角块 + 白描图标(空状态与头部用) */
+function BotAvatar({ size = 'md' }: { size?: 'md' | 'lg' }) {
+  return (
+    <div
+      className={cn(
+        'flex shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-blue-400 text-primary-foreground dark:to-sky-400',
+        size === 'md' ? 'size-8' : 'size-12',
+      )}
+    >
+      <Bot className={size === 'md' ? 'size-4' : 'size-6'} strokeWidth={2} />
+    </div>
+  )
+}
+
+/** 打字指示:三个呼吸点 */
+function TypingDots({ className }: { className?: string }) {
+  return (
+    <span className={cn('inline-flex items-center gap-1', className)}>
+      <span className="typing-dot size-1.5 rounded-full bg-current" />
+      <span className="typing-dot size-1.5 rounded-full bg-current" style={{ animationDelay: '0.15s' }} />
+      <span className="typing-dot size-1.5 rounded-full bg-current" style={{ animationDelay: '0.3s' }} />
+    </span>
+  )
+}
+
+/** 消息操作栏按钮:小圆角图标,静默淡显 */
+function MsgActionButton({ onClick, title, children }: { onClick: () => void; title: string; children: React.ReactNode }) {
+  return (
+    <button
+      onClick={onClick}
+      title={title}
+      className="flex size-6 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
+    >
+      {children}
+    </button>
+  )
 }
 
 export default function InterviewChat({ showReport: initialShowReport }: { showReport?: boolean }) {
@@ -25,8 +77,14 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
   const [busy, setBusy] = useState(false)
   const [report, setReport] = useState<ReportJson | null>(null)
   const [showReport] = useState(!!initialShowReport)
+  const [confirmFinish, setConfirmFinish] = useState(false)
+  const [forkTarget, setForkTarget] = useState<number | null>(null) // 消息级 fork:目标轮次索引
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null) // 复制成功反馈
+  const [thinking, setThinking] = useState('') // 面试官思考过程(流式展示,避免空等)
+  const [thinkingDone, setThinkingDone] = useState(false) // 思考阶段是否结束(首个 question_delta/guidance 到达即结束)
   const abortRef = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const msgsRef = useRef<Msg[]>([]) // msgs 镜像:SSE 回调同步读消息数(建气泡不依赖 setState 异步)
 
   const loadState = useCallback(async () => {
     if (!id) return
@@ -45,20 +103,34 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
       .catch(() => {})
   }, [id, loadState])
 
-  // 从 state.rounds 重建消息
+  // 从 state.rounds 重建消息(question → initial_answer → guide → answer),时序完整可回看
   useEffect(() => {
     if (!state) return
     const m: Msg[] = []
-    state.rounds.forEach((r: Round) => {
-      if (r.question) m.push({ kind: 'ai', text: r.question })
+    state.rounds.forEach((r: Round, ri: number) => {
+      if (r.question) m.push({ kind: 'ai', text: r.question, round: ri, reasoning: r.reasoning })
+      if (r.initial_answer) m.push({ kind: 'user', text: r.initial_answer, initial: true })
+      if (r.guide) m.push({ kind: 'guide', text: r.guide })
       if (r.answer) m.push({ kind: 'user', text: r.answer })
     })
     setMsgs(m)
+    // 本轮已落库(含 reasoning),瞬时思考块不再需要,避免与持久化块重复渲染
+    setThinking('')
+    setThinkingDone(false)
   }, [state])
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
+  }, [msgs, thinking])
+
+  // msgsRef 镜像:与 msgs 保持同步(重建/追加都经由此处)
+  useEffect(() => {
+    msgsRef.current = msgs
   }, [msgs])
+  // 注意:思考块跨轮保留(cherry-studio 行为,完成后保留折叠行可点开),
+  // 在下一轮 runStep 开始时清空,不在 busy 结束时清。
+
+  // 输入框自适应高度由 textarea 的 field-sizing-content 原生处理
 
   function streamTo(index: number, text: string) {
     setMsgs((prev) => prev.map((m, i) => (i === index ? { ...m, text } : m)))
@@ -67,40 +139,63 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
   function stop() {
     abortRef.current?.abort()
     setBusy(false)
+    setThinkingDone(true) // 停止生成:思考态结束,折叠行保留可查看已收到的部分
   }
 
-  async function runStep(path: string, body: unknown, onDelta?: (t: string) => void) {
+  async function runStep(path: string, body: unknown) {
     const ctrl = new AbortController()
     abortRef.current = ctrl
-    const aiIdx = (() => {
-      let idx = -1
-      setMsgs((prev) => {
-        idx = prev.length
-        return [...prev, { kind: 'ai', text: '' }]
-      })
-      return idx
-    })()
+    // 新一轮开始:清掉上一轮残留的思考块
+    setThinking('')
+    setThinkingDone(false)
+    // AI 气泡懒创建:只有 question_delta 到达时才创建,避免 guide/finish
+    // 等无新题动作留下一个永远为空的气泡
+    let aiIdx: number | null = null
     let nextText = ''
-    await ssePost(
+    try {
+      await ssePost(
       path,
       body,
       {
         question_delta: (d) => {
+          // 首个正文增量 → 思考阶段结束,标题切为「已深度思考」
+          setThinkingDone(true)
+          // AI 气泡懒创建:只有 question_delta 到达时才创建,避免 guide/finish
+          // 等无新题动作留下一个永远为空的气泡。用 msgsRef 同步取长度,
+          // 避免 setState updater 异步导致首个 delta 丢帧(单 chunk 送达整题时气泡留空)
+          if (aiIdx === null) {
+            aiIdx = msgsRef.current.length
+            msgsRef.current = [...msgsRef.current, { kind: 'ai', text: '' }]
+            setMsgs(msgsRef.current)
+          }
           nextText += d.text
-          onDelta?.(nextText)
           streamTo(aiIdx, nextText)
         },
-        guidance: (g) => streamTo(aiIdx, nextText + '\n\n💡 ' + g.content),
+        // 思考过程流式展示(reasoning_content;模型不输出时此事件不会到达)
+        thinking_delta: (d) => setThinking((prev) => prev + d.text),
+        // 引导作为独立气泡追加,不再拼进题目文本(流式 delta 会覆盖拼接内容)
+        guidance: (g) => {
+          setThinkingDone(true)
+          appendMsg({ kind: 'guide', text: (g.content ?? '').replace(/^💡\s*/, '') })
+        },
         report: (r) => {
           setReport(r)
           toast.success('复盘完成,分数 ' + r.overall_score)
         },
         debrief_progress: (p) => toast.loading(`复盘: ${p.label} ${p.percent}%`, { id: 'debrief' }),
-        error: (e) => toast.error(e.error),
+        error: (e) => {
+          toast.error(e.error)
+          toast.dismiss('debrief')
+        },
         done: () => toast.dismiss('debrief'),
       },
       ctrl.signal,
-    )
+      )
+    } finally {
+      // 复盘 loading toast 在流结束/异常时必定关闭,不会永久挂在中间百分比
+      toast.dismiss('debrief')
+      setThinkingDone(true) // 兜底:无 question/guidance 的轮次也结束思考态
+    }
   }
 
   async function send() {
@@ -124,6 +219,16 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
     setMsgs((prev) => [...prev, m])
   }
 
+  async function copyMsg(i: number, text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedIdx(i)
+      setTimeout(() => setCopiedIdx((c) => (c === i ? null : c)), 1500)
+    } catch {
+      toast.error('复制失败')
+    }
+  }
+
   async function skip() {
     if (!id || busy) return
     setBusy(true)
@@ -139,7 +244,6 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
 
   async function finish() {
     if (!id || busy) return
-    if (!confirm('确定结束面试并生成复盘报告?')) return
     setBusy(true)
     try {
       await runStep(`/interviews/${id}/finish`, {})
@@ -156,82 +260,389 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
     return <ReportView report={report} activeId={id} onBack={() => nav(`/interviews/${id}`)} />
   }
 
+  const lastIsEmptyAi = msgs.length > 0 && msgs[msgs.length - 1].kind === 'ai' && msgs[msgs.length - 1].text === ''
+
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-3 border-b border-border px-4 py-2 text-sm">
-        <Button variant="ghost" size="sm" onClick={() => nav('/interviews')}>
-          <ArrowLeft /> 列表
-        </Button>
-        <span className="font-medium">
+      {/* 会话头部 */}
+      <div className="flex items-center gap-2 border-b border-border/70 bg-background/80 px-3 py-2.5 backdrop-blur-sm md:px-4">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+          <Bot className="size-3.5" strokeWidth={2} />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium tracking-tight">
           {state?.config.role} · {state?.config.level}
         </span>
-        {state?.config.company && <span className="text-muted-foreground">{state.config.company}</span>}
-        <Badge variant="outline" className="text-[10px]">
+        {state?.config.company && <span className="hidden shrink-0 text-[13px] text-muted-foreground sm:inline">· {state.config.company}</span>}
+        <Badge variant="outline" className="hidden shrink-0 text-[10px] sm:inline-flex">
           难度 {state?.difficulty === 0 ? '标准' : state?.difficulty === 1 ? '+1' : '-1'}
         </Badge>
-        {report && (
-          <Button variant="ghost" size="sm" className="ml-auto" onClick={() => nav(`/interviews/${id}/report`)}>
-            <FileText /> 查看报告
-          </Button>
-        )}
-        <Button variant="outline" size="sm" onClick={finish} disabled={busy}>
-          <FileText /> 结束并复盘
-        </Button>
-      </div>
-      <ScrollArea className="flex-1" ref={scrollRef}>
-        <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4">
-          {msgs.length === 0 && (
-            <p className="py-16 text-center text-sm text-muted-foreground">加载中…</p>
-          )}
-          {msgs.map((m, i) => (
-            <div
-              key={i}
-              className={cn(
-                'max-w-[75%] whitespace-pre-wrap rounded-xl px-4 py-2.5 text-sm leading-relaxed',
-                m.kind === 'user' && 'self-end bg-primary/20',
-                m.kind === 'ai' && 'self-start border border-border bg-card',
-                m.kind === 'guide' && 'self-start border-l-2 border-l-emerald-500 bg-emerald-500/10',
-              )}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {report && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => nav(`/interviews/${id}/report`)}
+              className="shrink-0 text-muted-foreground"
+              title="查看报告"
             >
-              {m.kind === 'guide' && <div className="mb-1 text-xs text-emerald-400">面试官引导</div>}
-              {m.text}
-              {busy && i === msgs.length - 1 && <span className="ml-0.5 inline-block animate-pulse text-primary">▍</span>}
+              <FileText className="size-4" />
+              <span className="hidden sm:inline">查看报告</span>
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setConfirmFinish(true)}
+            disabled={busy}
+            className="shrink-0 rounded-lg"
+            title="结束并复盘"
+          >
+            <FileText className="size-4" />
+            <span className="hidden sm:inline">结束并复盘</span>
+          </Button>
+        </div>
+      </div>
+
+      {/* 消息区:窄居中列,同 open-webui 对话排版 */}
+      <ScrollArea className="flex-1" ref={scrollRef}>
+        <div className="mx-auto flex max-w-[44rem] flex-col gap-5 p-4 pb-8 md:p-6">
+          {msgs.length === 0 && (
+            <div className="flex flex-col items-center gap-4 py-28 text-center">
+              <BotAvatar size="lg" />
+              <p className="text-sm text-muted-foreground">面试官正在准备第一道题…</p>
             </div>
-          ))}
+          )}
+          {msgs.map((m, i) => {
+            const showActions = !(busy && i === msgs.length - 1)
+            // 思考块插在最后一条 AI 消息上方(cherry-studio 顺序:思考 → 题目);
+            // 不依赖 busy:完成后折叠行保留,下一轮 runStep 才清空
+            const thinkingAbove = !!thinking && i === msgs.length - 1 && m.kind === 'ai'
+            return (
+              <Fragment key={i}>
+                {thinkingAbove && <ThinkingBlock content={thinking} streaming={!thinkingDone} />}
+                {/* 已落库的思考过程:折叠展示,点开回看(刷新后仍在) */}
+                {m.kind === 'ai' && m.reasoning && !thinkingAbove && <ThinkingBlock content={m.reasoning} />}
+                {m.kind === 'user' ? (
+                  <div className="group flex flex-col items-end gap-1">
+                    <div
+                      className={cn(
+                        // open-webui 风格轻量气泡:浅色=淡蓝底深蓝字,深色=深蓝底亮蓝字
+                        'w-full whitespace-pre-wrap rounded-xl rounded-br-md bg-primary/[0.09] px-4 py-2.5 text-[14px] leading-relaxed text-foreground ring-1 ring-primary/10 transition-colors dark:bg-primary/[0.22] dark:text-blue-50 dark:ring-primary/20',
+                        m.initial &&
+                          'border border-dashed border-border bg-card text-foreground/60 ring-0 shadow-none dark:bg-card',
+                      )}
+                    >
+                      {m.initial && <div className="mb-1 text-[11px] font-medium text-muted-foreground">初次回答(引导前)</div>}
+                      {m.text}
+                    </div>
+                    {showActions && !m.initial && (
+                      <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+                        <MsgActionButton onClick={() => copyMsg(i, m.text)} title="复制回答">
+                          {copiedIdx === i ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
+                        </MsgActionButton>
+                      </div>
+                    )}
+                  </div>
+                ) : m.kind === 'guide' ? (
+                  <div className="group flex flex-col gap-1">
+                    <div className="w-full rounded-xl border border-primary/15 bg-primary/[0.06] px-4 py-3">
+                      <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-primary">
+                        <Lightbulb className="size-3.5" /> 面试官引导
+                      </div>
+                      <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-foreground/90">{m.text}</p>
+                    </div>
+                    {showActions && (
+                      <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+                        <MsgActionButton onClick={() => copyMsg(i, m.text)} title="复制引导">
+                          {copiedIdx === i ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
+                        </MsgActionButton>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  // AI:无气泡纯文本(open-webui 风格),消息下方操作栏(复制 / 从这道题重新开始)
+                  <div className="group flex flex-col gap-1.5">
+                    <p className="whitespace-pre-wrap text-[15px] leading-7 text-foreground">
+                      {m.text}
+                      {busy && i === msgs.length - 1 && m.text === '' && (
+                        <TypingDots className="ml-2 text-muted-foreground" />
+                      )}
+                      {busy && i === msgs.length - 1 && m.text !== '' && (
+                        <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-primary align-middle" />
+                      )}
+                    </p>
+                    {showActions && (
+                      <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+                        <MsgActionButton onClick={() => copyMsg(i, m.text)} title="复制题目">
+                          {copiedIdx === i ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
+                        </MsgActionButton>
+                        {m.round !== undefined && (
+                          <MsgActionButton onClick={() => setForkTarget(m.round!)} title="从这道题重新开始(新会话)">
+                            <GitFork className="size-3.5" />
+                          </MsgActionButton>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </Fragment>
+            )
+          })}
+          {/* 思考过程:默认折叠可点开(cherry-studio 风格);无 AI 气泡时置于消息流底部(用户回答之后) */}
+          {thinking && (msgs.length === 0 || msgs[msgs.length - 1]!.kind !== 'ai') && (
+            <ThinkingBlock content={thinking} streaming={!thinkingDone} />
+          )}
+          {busy && !thinking && !lastIsEmptyAi && msgs[msgs.length - 1]?.kind !== 'ai' && (
+            <div className="flex items-center gap-2 text-muted-foreground">
+              <TypingDots />
+            </div>
+          )}
         </div>
       </ScrollArea>
-      <div className="border-t border-border p-3">
-        <div className="mx-auto flex max-w-3xl gap-2">
-          <Textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                if (input.trim() && !busy) send()
-              }
-            }}
-            placeholder="输入你的回答…(Enter 发送,Shift+Enter 换行)"
-            className="max-h-40 min-h-12 flex-1"
-            disabled={busy}
-          />
-          {busy ? (
-            <Button onClick={stop} variant="destructive">
-              <Square /> 停止
-            </Button>
-          ) : (
-            <>
-              <Button onClick={send} disabled={!input.trim()}>
-                <Send /> 发送
+
+      {/* 输入区:cherry-studio 式双层 composer(工具栏 + 编辑器 + 状态栏) */}
+      <div className="border-t border-border/70 bg-background/80 px-3 py-3 backdrop-blur-sm md:px-4">
+        <div className="mx-auto max-w-[44rem]">
+          <div className="rounded-xl border border-border/90 bg-card shadow-[0_1px_2px_-1px_color-mix(in_oklch,var(--foreground)_8%,transparent),0_8px_24px_-16px_color-mix(in_oklch,var(--foreground)_18%,transparent)] transition-all duration-200 focus-within:border-primary/45 focus-within:shadow-[0_1px_2px_-1px_color-mix(in_oklch,var(--foreground)_8%,transparent),0_10px_28px_-16px_color-mix(in_oklch,var(--primary)_28%,transparent)] focus-within:ring-4 focus-within:ring-primary/10">
+            {/* 工具栏:当前题号 + 跳过此题 */}
+            <div className="flex items-center gap-2 px-3 pt-2">
+              <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span className="tnum flex size-4.5 shrink-0 items-center justify-center rounded-md bg-primary/10 font-semibold text-primary">
+                  {state?.rounds.length ?? 0}
+                </span>
+                <span className="shrink-0">第 {state?.rounds.length ?? 0} 题</span>
+                {state && (
+                  <span className="hidden truncate text-muted-foreground/60 sm:inline">
+                    · {state.rounds[state.rounds.length - 1]?.question.slice(0, 26)}
+                    {(state.rounds[state.rounds.length - 1]?.question.length ?? 0) > 26 ? '…' : ''}
+                  </span>
+                )}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={skip}
+                disabled={busy}
+                title="跳过当前题,直接出下一题"
+                className="ml-auto h-6 gap-1 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <SkipForward className="size-3" />
+                跳过此题
               </Button>
-              <Button variant="outline" onClick={skip} title="跳过当前题">
-                <SkipForward /> 跳过
-              </Button>
-            </>
-          )}
+            </div>
+
+            {/* 编辑器 */}
+            <Textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  if (input.trim() && !busy) send()
+                }
+              }}
+              placeholder={busy ? 'AI 正在作答,稍候可继续输入…' : '输入你的回答…'}
+              rows={1}
+              className="min-h-0 max-h-[168px] w-full resize-none border-0 bg-transparent px-4 pt-2.5 text-[14px] leading-relaxed caret-primary shadow-none focus-visible:ring-0 disabled:opacity-60"
+              disabled={busy}
+            />
+
+            {/* 状态栏:快捷键提示 / 作答中 + 发送区 */}
+            <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
+              <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/70">
+                {busy ? (
+                  <span className="flex items-center gap-1.5 text-primary/80">
+                    <span className="typing-dot size-1.5 rounded-full bg-current" />
+                    <span className="typing-dot size-1.5 rounded-full bg-current" style={{ animationDelay: '0.15s' }} />
+                    <span className="typing-dot size-1.5 rounded-full bg-current" style={{ animationDelay: '0.3s' }} />
+                    AI 正在作答…
+                  </span>
+                ) : (
+                  <>
+                    <kbd className="rounded-[5px] border border-border bg-muted/70 px-1 py-px font-mono text-[10px] leading-none text-muted-foreground">Enter</kbd>
+                    <span>发送</span>
+                    <span className="text-muted-foreground/35">·</span>
+                    <kbd className="rounded-[5px] border border-border bg-muted/70 px-1 py-px font-mono text-[10px] leading-none text-muted-foreground">Shift + Enter</kbd>
+                    <span>换行</span>
+                  </>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {busy ? (
+                  <Button
+                    onClick={stop}
+                    size="icon-sm"
+                    title="停止生成"
+                    className="size-8 animate-in fade-in-0 zoom-in-95 rounded-full bg-destructive text-white shadow-[0_2px_10px_-4px_color-mix(in_oklch,var(--destructive)_45%,transparent)] transition-all duration-200 hover:bg-destructive/85 active:translate-y-px"
+                  >
+                    <Square className="size-3.5" fill="currentColor" />
+                  </Button>
+                ) : (
+                  <Button
+                    onClick={send}
+                    size="icon-sm"
+                    title="发送"
+                    className={cn(
+                      'size-8 rounded-full bg-gradient-to-br from-primary to-blue-500 text-primary-foreground shadow-[0_2px_10px_-4px_color-mix(in_oklch,var(--primary)_55%,transparent)] transition-all duration-200 ease-out active:scale-95 dark:from-blue-400 dark:to-blue-600',
+                      // 有输入才出现:淡入 + 缩放(cherry-studio 风格);send() 内部已有空输入拦截
+                      input.trim()
+                        ? 'scale-100 opacity-100 hover:scale-105 hover:brightness-110'
+                        : 'pointer-events-none scale-75 opacity-0',
+                    )}
+                  >
+                    <Send className="size-4" />
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
+
+      {/* 结束面试确认弹窗 */}
+      <Dialog open={confirmFinish} onOpenChange={setConfirmFinish}>
+        <DialogContent className="rounded-xl sm:max-w-md">
+          <DialogHeader className="flex flex-row items-start gap-3">
+            <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+              <ClipboardCheck className="size-5" />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <DialogTitle className="text-[15px] font-semibold tracking-tight">结束面试并生成复盘报告?</DialogTitle>
+              <DialogDescription className="text-[13px] leading-relaxed">
+                将基于已完成的问答生成维度评分、逐题复盘与改进计划。结束后将无法继续作答。
+              </DialogDescription>
+            </div>
+          </DialogHeader>
+
+          <div className="flex items-center gap-2 rounded-lg border border-border/80 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+              <MessageSquare className="size-3.5 text-primary" />
+              已答 <span className="tnum font-semibold text-foreground">{state?.rounds.length ?? 0}</span> 轮
+            </span>
+            <span className="text-border">·</span>
+            <span>{state?.config.role} · {state?.config.level}</span>
+            {state?.config.company && (
+              <>
+                <span className="text-border">·</span>
+                <span className="truncate">{state.config.company}</span>
+              </>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmFinish(false)} disabled={busy} className="rounded-lg">
+              取消
+            </Button>
+            <Button
+              onClick={() => {
+                setConfirmFinish(false)
+                finish()
+              }}
+              disabled={busy}
+              className="btn-seal rounded-lg bg-primary hover:bg-primary/90"
+            >
+              {busy ? <Loader2 className="size-4 animate-spin" /> : <FileText className="size-4" />}
+              结束并复盘
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 消息级 fork(4.3,cherry-studio 式):从某道题重新开始,分支即新会话 */}
+      <ForkDialog
+        open={forkTarget !== null}
+        onOpenChange={(v) => !v && setForkTarget(null)}
+        interviewId={id ?? ''}
+        roundIndex={forkTarget}
+        question={forkTarget !== null ? (state?.rounds[forkTarget]?.question ?? '') : ''}
+        onForked={(newId) => nav(`/interviews/${newId}`)}
+      />
     </div>
+  )
+}
+
+// ---- 从某道题重新开始(4.3 cherry-studio 式 fork:分支 = 独立新会话,不显示树)----
+function ForkDialog({
+  open,
+  onOpenChange,
+  interviewId,
+  roundIndex,
+  question,
+  onForked,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  interviewId: string
+  roundIndex: number | null
+  question: string
+  onForked: (newId: string) => void
+}) {
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function fork() {
+    if (roundIndex === null || busy) return
+    setBusy(true)
+    try {
+      const d = await api<{ id: string }>(`/interviews/${interviewId}/branches`, {
+        method: 'POST',
+        body: { fromRound: roundIndex, name: name.trim() || undefined },
+      })
+      toast.success('已从这道题分出新会话')
+      onOpenChange(false)
+      onForked(d.id)
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '开新会话失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="rounded-xl sm:max-w-md">
+        <DialogHeader className="flex flex-row items-start gap-3">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+            <GitFork className="size-4.5" />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <DialogTitle className="text-[15px] font-semibold tracking-tight">
+              从第 {(roundIndex ?? 0) + 1} 题重新开始
+            </DialogTitle>
+            <DialogDescription className="text-[13px] leading-relaxed">
+              将保留此前全部对话,从这道题分出一个<b>新会话</b>;之后两条线各自独立,互不影响。
+            </DialogDescription>
+          </div>
+        </DialogHeader>
+
+        {question && (
+          <div className="line-clamp-2 rounded-lg border border-border/80 bg-muted/40 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
+            {question}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-1.5">
+          <Label className="text-[13px]">会话名称(可选)</Label>
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && fork()}
+            placeholder={`第${(roundIndex ?? 0) + 1}题重新开始`}
+            className="h-9 rounded-lg border-border/80 bg-background/60"
+          />
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy} className="rounded-lg">
+            取消
+          </Button>
+          <Button onClick={fork} disabled={busy || roundIndex === null} className="btn-seal rounded-lg bg-primary hover:bg-primary/90">
+            <GitFork className="size-4" />
+            创建新会话
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -239,18 +650,21 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
 function ReportView({ report, onBack, activeId }: { report: ReportJson; onBack: () => void; activeId?: string }) {
   const [chatMsg, setChatMsg] = useState('')
   const [chatOut, setChatOut] = useState('')
+  const [chatThinking, setChatThinking] = useState('')
   const [chatBusy, setChatBusy] = useState(false)
 
   async function ask() {
     if (!chatMsg.trim() || chatBusy || !activeId) return
     setChatBusy(true)
     setChatOut('')
+    setChatThinking('')
     try {
       await ssePost(
         `/interviews/${activeId}/report/chat`,
         { message: chatMsg },
         {
           delta: (d) => setChatOut((prev) => prev + d.text),
+          thinking_delta: (d) => setChatThinking((prev) => prev + d.text),
           error: (e) => toast.error(e.error),
           done: () => {},
         },
@@ -260,87 +674,168 @@ function ReportView({ report, onBack, activeId }: { report: ReportJson; onBack: 
       toast.error(e instanceof ApiError ? e.message : '追问失败')
     } finally {
       setChatBusy(false)
+      setChatThinking('')
     }
   }
 
   return (
     <ScrollArea className="h-full">
-      <div className="mx-auto max-w-3xl p-6">
+      <div className="mx-auto max-w-3xl p-4 md:p-6">
         <div className="mb-4 flex items-center gap-3">
-          <Button variant="outline" size="sm" onClick={onBack}>← 返回对话</Button>
-          <h2 className="text-lg font-semibold">复盘报告 · 总分 {report.overall_score}</h2>
+          <Button variant="ghost" size="sm" onClick={onBack} className="text-muted-foreground">
+            <ArrowLeft className="size-4" /> 返回对话
+          </Button>
+          <h2 className="text-lg font-semibold tracking-tight">复盘报告</h2>
         </div>
+
         <div className="flex flex-col gap-4">
-          <div className="rounded-xl border border-border bg-card p-4">
-            <h3 className="mb-3 text-sm font-medium">维度评分</h3>
-            {report.dimensions.map((d) => (
-              <div key={d.name} className="mb-2">
-                <div className="flex justify-between text-xs">
-                  <span>{d.name}</span>
-                  <span className="text-muted-foreground">{d.score}/5</span>
-                </div>
-                <div className="mt-1 h-1.5 rounded bg-muted">
-                  <div className="h-full rounded bg-primary" style={{ width: `${(d.score / 5) * 100}%` }} />
-                </div>
-                {d.summary && <p className="mt-1 text-xs text-muted-foreground">{d.summary}</p>}
-              </div>
-            ))}
+          {/* 总分 + 维度 */}
+          <div className="grid gap-4 md:grid-cols-[auto_1fr]">
+            <div className="paper-card flex items-center justify-center p-6">
+              <ScoreRing score={report.overall_score} />
+            </div>
+            <div className="paper-card flex flex-col gap-4 p-6">
+              <h3 className="flex items-center gap-2 text-sm font-semibold">
+                <Target className="size-4 text-primary" />
+                维度评分
+              </h3>
+              {report.dimensions.map((d) => (
+                <DimensionBar key={d.name} name={d.name} score={d.score} summary={d.summary} />
+              ))}
+            </div>
           </div>
-          <div className="rounded-xl border border-border bg-card p-4">
-            <h3 className="mb-3 text-sm font-medium">逐题复盘</h3>
-            {report.question_reviews.map((q) => (
-              <details key={q.qid} className="mb-2 rounded-lg border border-border p-3">
-                <summary className="cursor-pointer text-sm">第{q.qid}题 · {q.comment.slice(0, 36)}…</summary>
-                <div className="mt-2 flex flex-col gap-2 text-sm">
-                  <p className="text-muted-foreground">{q.comment}</p>
-                  <p className="text-primary">💡 改进: {q.improvement}</p>
-                  <p className="text-emerald-500">📖 参考回答: {q.reference_answer}</p>
+
+          {/* 逐题复盘 */}
+          <div className="paper-card p-6">
+            <h3 className="mb-4 flex items-center gap-2 text-sm font-semibold">
+              <BookOpen className="size-4 text-primary" />
+              逐题复盘
+            </h3>
+            <div className="flex flex-col gap-2.5">
+              {report.question_reviews.map((q) => (
+                <details key={q.qid} className="group rounded-xl border border-border/80 bg-background/50 transition-colors hover:border-primary/30 open:border-primary/30">
+                  <summary className="flex cursor-pointer items-center gap-2 px-4 py-3 text-[13px] font-medium [&::-webkit-details-marker]:hidden">
+                    <span className="tnum flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-[11px] font-semibold text-primary">
+                      {q.qid}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{q.question || q.comment.slice(0, 40)}</span>
+                    <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-open:rotate-180" />
+                  </summary>
+                  <div className="flex flex-col gap-2.5 border-t border-border/70 px-4 py-3.5 text-[13px] leading-relaxed">
+                    {q.question && <p className="text-muted-foreground">{q.question}</p>}
+                    <p>{q.comment}</p>
+                    <p className="flex items-start gap-1.5 text-primary">
+                      <Lightbulb className="mt-0.5 size-3.5 shrink-0" />
+                      改进: {q.improvement}
+                    </p>
+                    <p className="flex items-start gap-1.5 text-emerald-700 dark:text-emerald-400">
+                      <BookOpen className="mt-0.5 size-3.5 shrink-0" />
+                      参考回答: {q.reference_answer}
+                    </p>
+                  </div>
+                </details>
+              ))}
+            </div>
+          </div>
+
+          {/* 问题清单 */}
+          <div className="paper-card p-6">
+            <h3 className="mb-4 flex items-center gap-2 text-sm font-semibold">
+              <TrendingUp className="size-4 text-primary" />
+              问题清单
+            </h3>
+            <div className="flex flex-col gap-3">
+              {report.issues.map((i, idx) => (
+                <div key={idx} className="rounded-xl border border-border/80 bg-background/50 p-4">
+                  <div className="flex items-center gap-2">
+                    <Badge
+                      variant={i.severity === 'high' ? 'destructive' : i.severity === 'med' ? 'secondary' : 'outline'}
+                      className="text-[10px]"
+                    >
+                      {i.severity === 'high' ? '严重' : i.severity === 'med' ? '中等' : '轻微'}
+                    </Badge>
+                    <span className="text-[13px] font-medium">{i.topic}</span>
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{i.evidence}</p>
+                  {i.suggestion && <p className="mt-1.5 text-xs text-primary">建议: {i.suggestion}</p>}
                 </div>
-              </details>
-            ))}
+              ))}
+            </div>
           </div>
-          <div className="rounded-xl border border-border bg-card p-4">
-            <h3 className="mb-3 text-sm font-medium">问题清单</h3>
-            {report.issues.map((i, idx) => (
-              <div key={idx} className="mb-3 border-b border-border pb-3 last:border-0">
-                <Badge variant={i.severity === 'high' ? 'destructive' : i.severity === 'med' ? 'secondary' : 'outline'} className="mr-2 text-[10px]">
-                  {i.severity}
-                </Badge>
-                <span className="text-sm font-medium">{i.topic}</span>
-                <p className="mt-1 text-xs text-muted-foreground">{i.evidence}</p>
-                {i.suggestion && <p className="mt-1 text-xs text-primary">建议: {i.suggestion}</p>}
-              </div>
-            ))}
-          </div>
+
+          {/* 亮点 + 改进计划 */}
+          {report.highlights.length > 0 && (
+            <div className="paper-card p-6">
+              <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+                <Sparkles className="size-4 text-primary" />
+                亮点
+              </h3>
+              <ul className="flex flex-col gap-2">
+                {report.highlights.map((h, i) => (
+                  <li key={i} className="flex items-start gap-2 text-[13px] text-muted-foreground">
+                    <Sparkles className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                    {h}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {report.action_plan.length > 0 && (
-            <div className="rounded-xl border border-border bg-card p-4">
-              <h3 className="mb-2 text-sm font-medium">改进计划</h3>
-              <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-muted-foreground">
+            <div className="paper-card p-6">
+              <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+                <CheckCircle2 className="size-4 text-primary" />
+                改进计划
+              </h3>
+              <ul className="flex flex-col gap-2">
                 {report.action_plan.map((a, i) => (
-                  <li key={i}>{a}</li>
+                  <li key={i} className="flex items-start gap-2 text-[13px] text-muted-foreground">
+                    <span className="tnum mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-primary/10 text-[11px] font-semibold text-primary">
+                      {i + 1}
+                    </span>
+                    {a}
+                  </li>
                 ))}
               </ul>
             </div>
           )}
           {report.resume_feedback && (
-            <div className="rounded-xl border border-border bg-card p-4">
-              <h3 className="mb-2 text-sm font-medium">简历反馈</h3>
-              <p className="text-sm text-muted-foreground">{report.resume_feedback}</p>
+            <div className="paper-card p-6">
+              <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
+                <FileText className="size-4 text-primary" />
+                简历反馈
+              </h3>
+              <p className="text-[13px] leading-relaxed text-muted-foreground">{report.resume_feedback}</p>
             </div>
           )}
-          <div className="rounded-xl border border-border bg-card p-4">
-            <h3 className="mb-2 text-sm font-medium">
-              <MessageSquare className="mr-1 inline size-3.5" />
+
+          {/* 追问报告 */}
+          <div className="paper-card p-6">
+            <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+              <MessageSquare className="size-4 text-primary" />
               追问报告
             </h3>
             <div className="flex gap-2">
-              <Input value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} placeholder="如:第3题标准答案是什么?" onKeyDown={(e) => e.key === 'Enter' && ask()} />
-              <Button onClick={ask} disabled={chatBusy || !chatMsg.trim()}>提问</Button>
+              <Input
+                value={chatMsg}
+                onChange={(e) => setChatMsg(e.target.value)}
+                placeholder="如:第3题标准答案是什么?"
+                onKeyDown={(e) => e.key === 'Enter' && ask()}
+                className="h-9 flex-1 rounded-lg border-border/80 bg-background/60"
+              />
+              <Button onClick={ask} disabled={chatBusy || !chatMsg.trim()} className="btn-seal rounded-lg bg-primary hover:bg-primary/90">
+                提问
+              </Button>
             </div>
+            {chatThinking && (
+              <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-border/80 bg-muted/30 px-3 py-2 text-xs italic leading-relaxed text-muted-foreground">
+                <Sparkles className="mt-0.5 size-3 shrink-0 text-primary" />
+                <p className="min-w-0 whitespace-pre-wrap">{chatThinking}</p>
+              </div>
+            )}
             {chatOut && (
-              <div className="mt-3 whitespace-pre-wrap rounded-lg bg-muted p-3 text-sm">
+              <div className="mt-3 whitespace-pre-wrap rounded-xl border border-primary/20 bg-primary/[0.04] p-4 text-[13px] leading-relaxed">
                 {chatOut}
-                {chatBusy && <span className="ml-0.5 animate-pulse text-primary">▍</span>}
+                {chatBusy && <span className="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-primary align-middle" />}
               </div>
             )}
           </div>

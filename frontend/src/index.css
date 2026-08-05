@@ -1,77 +1,143 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/sora";
+@import "@fontsource-variable/geist-mono";
 
 @custom-variant dark (&:is(.dark *));
 
+/* shadcn 自定义 variants(data-open/data-closed 等)——原由 @import "shadcn/tailwind.css" 提供,
+   但该包导入在 vite+tailwind 4 下不再被内联,这里自包含定义,保证 dialog/select 动画类生效 */
+@custom-variant data-open {
+  &:where([data-state="open"]),
+  &:where([data-open]:not([data-open="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-closed {
+  &:where([data-state="closed"]),
+  &:where([data-closed]:not([data-closed="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-checked {
+  &:where([data-state="checked"], [data-checked]:not([data-checked="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-unchecked {
+  &:where([data-state="unchecked"], [data-unchecked]:not([data-unchecked="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-selected {
+  &:where([data-state="selected"], [data-selected]:not([data-selected="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-disabled {
+  &:where([data-state="disabled"], [data-disabled]:not([data-disabled="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-active {
+  &:where([data-state="active"], [data-active]:not([data-active="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-horizontal {
+  &:where([data-orientation="horizontal"], [data-horizontal]:not([data-horizontal="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-vertical {
+  &:where([data-orientation="vertical"], [data-vertical]:not([data-vertical="false"])) {
+    @slot;
+  }
+}
+
+/* ============================================================
+   Open WebUI 风格设计 token
+   中性黑白灰基底(冷色相 hue≈260,不掺暖调)+ 单一蓝色 accent;
+   浅色 = 白/灰白表面 + hairline 边框,深色 = 近黑炭灰 + 亮蓝;
+   阴影极轻,层次靠边框与明度差,不做彩色投影。
+   ============================================================ */
 :root {
-  --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --radius: 0.5rem;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* 浅色 — 白灰基底 */
+  --background: oklch(0.978 0.002 260);
+  --foreground: oklch(0.23 0.006 260);
+  --card: oklch(0.995 0 0);
+  --card-foreground: oklch(0.23 0.006 260);
+  --popover: oklch(0.995 0 0);
+  --popover-foreground: oklch(0.23 0.006 260);
+  /* 强调色:open-webui 蓝(#2563eb 系) */
+  --primary: oklch(0.545 0.2 262.9);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.945 0.003 260);
+  --secondary-foreground: oklch(0.33 0.008 260);
+  --muted: oklch(0.955 0.003 260);
+  --muted-foreground: oklch(0.52 0.012 260);
+  --accent: oklch(0.93 0.005 260);
+  --accent-foreground: oklch(0.3 0.01 260);
+  --destructive: oklch(0.577 0.22 27);
+  --success: oklch(0.55 0.12 150);
+  --border: oklch(0.895 0.005 260);
+  --input: oklch(0.87 0.006 260);
+  --ring: oklch(0.545 0.2 262.9 / 35%);
+  --chart-1: oklch(0.545 0.2 262.9);
+  --chart-2: oklch(0.6 0.13 250);
+  --chart-3: oklch(0.55 0.09 210);
+  --chart-4: oklch(0.55 0.12 150);
+  --chart-5: oklch(0.55 0.07 300);
+  --sidebar: oklch(0.99 0 0);
+  --sidebar-foreground: oklch(0.23 0.006 260);
+  --sidebar-primary: oklch(0.545 0.2 262.9);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.94 0.005 260);
+  --sidebar-accent-foreground: oklch(0.3 0.01 260);
+  --sidebar-border: oklch(0.9 0.005 260);
+  --sidebar-ring: oklch(0.545 0.2 262.9 / 35%);
 }
 
 .dark {
-  --background: oklch(0.145 0 0); /* #0f0f0f 风格 */
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0); /* #1f1f1f */
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0); /* 蓝强调色 #4f8cff 风格 */
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  color-scheme: dark;
+  /* 深色 — 近黑炭灰(冷色相,非纯黑) */
+  --background: oklch(0.17 0.004 260);
+  --foreground: oklch(0.92 0.005 260);
+  --card: oklch(0.21 0.005 260);
+  --card-foreground: oklch(0.92 0.005 260);
+  --popover: oklch(0.22 0.005 260);
+  --popover-foreground: oklch(0.92 0.005 260);
+  /* 强调色:亮蓝(深色下提亮保证对比) */
+  --primary: oklch(0.7 0.15 258);
+  --primary-foreground: oklch(0.16 0.01 260);
+  --secondary: oklch(0.27 0.006 260);
+  --secondary-foreground: oklch(0.92 0.005 260);
+  --muted: oklch(0.255 0.006 260);
+  --muted-foreground: oklch(0.68 0.012 260);
+  --accent: oklch(0.28 0.008 260);
+  --accent-foreground: oklch(0.92 0.005 260);
+  --destructive: oklch(0.704 0.17 22);
+  --success: oklch(0.7 0.12 155);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 16%);
+  --ring: oklch(0.7 0.15 258 / 45%);
+  --chart-1: oklch(0.7 0.15 258);
+  --chart-2: oklch(0.7 0.11 245);
+  --chart-3: oklch(0.68 0.09 210);
+  --chart-4: oklch(0.7 0.12 150);
+  --chart-5: oklch(0.68 0.07 300);
+  --sidebar: oklch(0.185 0.004 260);
+  --sidebar-foreground: oklch(0.92 0.005 260);
+  --sidebar-primary: oklch(0.7 0.15 258);
+  --sidebar-primary-foreground: oklch(0.16 0.01 260);
+  --sidebar-accent: oklch(0.27 0.006 260);
+  --sidebar-accent-foreground: oklch(0.92 0.005 260);
+  --sidebar-border: oklch(1 0 0 / 12%);
+  --sidebar-ring: oklch(0.7 0.15 258 / 45%);
 }
 
 @theme inline {
@@ -79,6 +145,7 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 10px);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -94,6 +161,7 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-success: var(--success);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -110,21 +178,268 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
-  --font-heading: var(--font-sans);
-  --font-sans: 'Geist Variable', sans-serif;
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  --font-sans: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  /* 显示字体:标题/数字走 Sora(open-webui 同款),中文回退 Inter */
+  --font-display: 'Sora Variable', 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont,
+    'Segoe UI', Roboto, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-serif: var(--font-display);
+  --font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', monospace;
+  --ease-out-expo: var(--ease-out-expo);
 }
 
 @layer base {
-  * { @apply border-border outline-ring/50; }
-  body { @apply bg-background text-foreground; }
+  * {
+    @apply border-border outline-ring/50;
+  }
   html {
     @apply font-sans;
+    scroll-behavior: smooth;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: 'cv11', 'ss01';
+    font-variation-settings: 'opsz' 32;
+  }
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  /* 所有可点击元素统一手型 */
+  button:not(:disabled),
+  [role='button']:not(:disabled),
+  summary,
+  select,
+  input[type='checkbox'] {
+    cursor: pointer;
   }
 }
 
-html, body, #root { height: 100%; margin: 0; padding: 0; }
-body { overflow: hidden; } /* 页面级滚动一律由内部 ScrollArea 接管,杜绝整体滚动条 */
-* { box-sizing: border-box; }
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+body {
+  overflow: hidden; /* 页面级滚动一律由内部 ScrollArea 接管 */
+}
+* {
+  box-sizing: border-box;
+}
+
+/* ---------- 滚动条(中性调) ---------- */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--muted-foreground) 25%, transparent);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklch, var(--muted-foreground) 45%, transparent);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+/* ---------- 设计工具类(open-webui 风格:平面表面 + hairline 边框) ---------- */
+@layer components {
+  /* 中性表面卡:白/深灰底 + hairline 边框,阴影极轻(层次靠边框与明度差) */
+  .paper-card {
+    position: relative;
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--border);
+    background: var(--card);
+    box-shadow:
+      0 1px 2px -1px color-mix(in oklch, var(--foreground) 5%, transparent),
+      0 2px 8px -6px color-mix(in oklch, var(--foreground) 8%, transparent);
+    transition:
+      border-color 0.2s var(--ease-out-expo),
+      transform 0.2s var(--ease-out-expo),
+      box-shadow 0.2s var(--ease-out-expo);
+  }
+  .paper-card-hover:hover {
+    border-color: color-mix(in oklch, var(--primary) 30%, var(--border));
+    box-shadow:
+      0 1px 2px -1px color-mix(in oklch, var(--foreground) 6%, transparent),
+      0 6px 16px -10px color-mix(in oklch, var(--foreground) 14%, transparent);
+    transform: translateY(-1px);
+  }
+
+  /* 主按钮:纯蓝 + 极轻影,按下回弹由 button.tsx 处理 */
+  .btn-seal {
+    box-shadow:
+      inset 0 1px 0 0 color-mix(in oklch, white 14%, transparent),
+      0 1px 2px -1px color-mix(in oklch, black 20%, transparent),
+      0 3px 10px -6px color-mix(in oklch, var(--primary) 40%, transparent);
+    transition:
+      box-shadow 0.2s var(--ease-out-expo),
+      background-color 0.2s var(--ease-out-expo),
+      transform 0.15s var(--ease-out-expo);
+  }
+  .btn-seal:hover {
+    box-shadow:
+      inset 0 1px 0 0 color-mix(in oklch, white 20%, transparent),
+      0 1px 2px -1px color-mix(in oklch, black 24%, transparent),
+      0 5px 14px -6px color-mix(in oklch, var(--primary) 48%, transparent);
+  }
+
+  /* 标题统一走 Sora(open-webui 同款),保留类名以兼容调用方 */
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  /* 小标签(kicker):小号 + 字距,用于章节级标注 */
+  .kicker {
+    font-family: var(--font-display);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+
+  /* 数据数字:等宽 + 表格数字 */
+  .tnum {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* ---------- 关键帧 ---------- */
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes typing-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+@keyframes ping-slow {
+  0% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  80%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+/* 入场动画(stagger 由 inline animation-delay 控制) */
+.animate-in-up {
+  opacity: 0;
+  animation: fade-up 0.4s var(--ease-out-expo) forwards;
+}
+
+/* 会话激活指示条:沿高度方向展开(含 -50% 位移,兼容绝对定位居中) */
+@keyframes rail-indicator-bar {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) scaleY(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) scaleY(1);
+  }
+}
+.rail-indicator-bar {
+  transform-origin: center;
+  animation: rail-indicator-bar 0.28s var(--ease-out-expo) forwards;
+}
+
+/* 页面切换:路由变化时内容淡入上移 */
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.page-enter {
+  animation: page-enter 0.32s var(--ease-out-expo) both;
+}
+
+/* 氛围光缓慢漂浮(浅色/深色共用,极淡蓝调) */
+@keyframes blob-drift {
+  0%,
+  100% {
+    transform: translate(-50%, 0) scale(1);
+  }
+  50% {
+    transform: translate(-46%, 10px) scale(1.05);
+  }
+}
+.blob-drift {
+  animation: blob-drift 18s ease-in-out infinite;
+}
+
+@keyframes blob-drift-2 {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(-14px, -16px) scale(1.08);
+  }
+}
+.blob-drift-2 {
+  animation: blob-drift-2 24s ease-in-out infinite;
+}
+.typing-dot {
+  animation: typing-dot 1.2s ease-in-out infinite;
+}
+.dot-live {
+  position: relative;
+}
+.dot-live::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: inherit;
+  animation: ping-slow 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+/* 尊重系统减弱动效 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  /* 功能状态指示豁免:打字呼吸点是状态信号而非装饰动效,保持动画可见 */
+  .typing-dot {
+    animation-duration: 1.2s !important;
+    animation-iteration-count: infinite !important;
+  }
+}

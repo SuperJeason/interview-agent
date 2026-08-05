@@ -26,6 +26,9 @@ export interface Round {
   answer: string
   eval: AnswerEval | null
   used_context: boolean
+  guide?: string
+  initial_answer?: string // 引导前的初次回答(引导后重答时保留)
+  reasoning?: string // 生成该题时的思考过程(持久化,刷新后可回看)
 }
 
 export interface InterviewConfig {
@@ -112,6 +115,45 @@ export interface InterviewListItem {
   roundCount: number
   createdAt: string
   finishedAt: string | null
+  // 树形会话(4.3)
+  parentId?: string | null
+  rootId?: string | null
+  branchPointRound?: number | null
+  name?: string | null
+}
+
+export interface Checkpoint {
+  id: string
+  interviewId: string
+  name: string
+  roundIndex: number
+  createdAt: string
+}
+
+export interface InterviewTree {
+  root: { id: string }
+  nodes: InterviewListItem[]
+  checkpoints: Checkpoint[]
+}
+
+// 长期记忆画像(4.7)
+export interface ProfileJson {
+  goal: { role: string; level: string }
+  preferences: { persona: string; language: string }
+  dimensions: Record<string, { recent: number[]; trend: string; latest: number }>
+  weak_spots: Array<{ topic: string; count: number; last_seen: string; evidence: string }>
+  resolved_spots: Array<{ topic: string; count: number; last_seen: string }>
+  strengths: string[]
+  covered_topics: string[]
+  summary: string
+  last_interview_at: string
+}
+
+export interface MemorySnapshot {
+  id: string
+  name: string
+  note?: string | null
+  createdAt: string
 }
 
 export interface ResumeListItem {

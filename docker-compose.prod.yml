@@ -1,0 +1,70 @@
+# 面试助手 Agent — 正式环境(Docker)
+#
+# 单容器架构:nginx(托管前端产物 + 反代 /api)与 Hono 后端打包在一个镜像里,
+# 对外只暴露一个端口 10028;由 Caddy(/etc/caddy/Caddyfile)对外提供 HTTPS。
+#
+# 部署(服务器):
+#   docker compose -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# 数据:postgres/redis 数据在 ./data(与 dev 环境共享,迁移无缝)
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: interview-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-interview}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?请在 .env 设置 DB_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-interview}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-interview} -d ${POSTGRES_DB:-interview}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: interview-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  app:
+    image: ghcr.io/superjeason/interview-agent:${IMAGE_TAG:-latest}
+    container_name: interview-app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: postgres://${POSTGRES_USER:-interview}:${DB_PASSWORD}@db:5432/${POSTGRES_DB:-interview}
+      REDIS_URL: redis://redis:6379
+      HF_CACHE_DIR: /data/models
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:10028:80" # 单端口:Caddy → interview.superjeason.qzz.io
+    volumes:
+      - ./data:/data # 嵌入模型缓存 / 导出等
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3

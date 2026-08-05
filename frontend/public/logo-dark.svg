@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- 实心圆:面试官(左上方,主导) 纯白 -->
+  <circle cx="94" cy="94" r="74" fill="#FFFFFF"/>
+
+  <!-- 空心圆:你(右下方,对望) 白色描边 + 极淡填充 -->
+  <circle cx="184" cy="184" r="41" fill="#FFFFFF" fill-opacity="0.08"/>
+  <circle cx="184" cy="184" r="41" fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round"/>
+</svg>

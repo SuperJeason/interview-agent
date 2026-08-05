@@ -13,6 +13,8 @@ import { createAuthRouter } from './routes/auth.js';
 import { createResumesRouter } from './routes/resumes.js';
 import { createKnowledgeRouter } from './routes/knowledge.js';
 import { createInterviewsRouter } from './routes/interviews.js';
+import { createMemoryRouter } from './routes/memory.js';
+import { MemoryService } from './services/memory.js';
 import type { AppEnv } from './middleware/auth.js';
 import type { LLMService } from './services/llm.js';
 
@@ -62,7 +64,8 @@ async function main(): Promise<void> {
     app.route('/api/resumes', createResumesRouter(cfg, llm, auth));
     app.route('/api/knowledge', createKnowledgeRouter(cfg, auth));
     app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, redis));
-    console.log('[routes] /api/resumes + /api/knowledge + /api/interviews 已挂载(需登录)');
+    app.route('/api/me', createMemoryRouter(new MemoryService(llm, redis), auth, redis));
+    console.log('[routes] /api/resumes + /api/knowledge + /api/interviews + /api/me(memory) 已挂载(需登录)');
   } else {
     console.warn('[routes] 未配置 LLM provider,业务路由跳过(配置 .env 后重启即可)');
   }

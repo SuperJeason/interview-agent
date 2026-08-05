@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <!-- 主背景渐变:三点色标,过渡更细腻 -->
+    <linearGradient id="bg" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%"  stop-color="#5B95FF"/>
+      <stop offset="50%" stop-color="#7368F4"/>
+      <stop offset="100%" stop-color="#8A52F0"/>
+    </linearGradient>
+    <!-- 顶部环境光 -->
+    <radialGradient id="topGlow" cx="38%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.35"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <!-- 底部接触暗角 -->
+    <radialGradient id="bottomShade" cx="50%" cy="100%" r="75%">
+      <stop offset="0%" stop-color="#2A1B66" stop-opacity="0.30"/>
+      <stop offset="60%" stop-color="#2A1B66" stop-opacity="0"/>
+    </radialGradient>
+    <!-- 边缘光描边(上亮下暗) -->
+    <linearGradient id="rim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%"  stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.10"/>
+    </linearGradient>
+    <!-- 气泡主体渐变 -->
+    <linearGradient id="bubble" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%"  stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E6ECFB"/>
+    </linearGradient>
+    <!-- 气泡顶部玻璃高光 -->
+    <linearGradient id="glass" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%"  stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- spark 渐变 -->
+    <linearGradient id="spark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%"  stop-color="#4F8CFF"/>
+      <stop offset="100%" stop-color="#9B5CFF"/>
+    </linearGradient>
+    <!-- 柔和投影 -->
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="6"/>
+      <feOffset dx="0" dy="8"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.20"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <!-- spark 外发光 -->
+    <filter id="bloom" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3.5"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.55"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- 背景层 -->
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <rect width="256" height="256" rx="56" fill="url(#topGlow)"/>
+  <rect width="256" height="256" rx="56" fill="url(#bottomShade)"/>
+  <rect x="1.5" y="1.5" width="253" height="253" rx="54.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+
+  <!-- 气泡(带投影) -->
+  <g filter="url(#shadow)">
+    <rect x="56" y="76" width="144" height="94" rx="30" fill="url(#bubble)"/>
+    <!-- 气泡尾巴:圆角自然过渡 -->
+    <path d="M88 162 L96 194 Q98 198 102 196 L116 168 Z" fill="url(#bubble)"/>
+  </g>
+  <!-- 气泡顶部玻璃高光带 -->
+  <rect x="68" y="82" width="120" height="34" rx="22" fill="url(#glass)" opacity="0.7"/>
+  <!-- 气泡内描边 -->
+  <rect x="56" y="76" width="144" height="94" rx="30" fill="none" stroke="#C9D4F0" stroke-width="1.5"/>
+
+  <!-- 主 spark(凹弧四芒星 + 外发光) -->
+  <g filter="url(#bloom)">
+    <path d="M128 92 Q133 114 150 124 Q133 134 128 156 Q123 134 106 124 Q123 114 128 92 Z" fill="url(#spark)"/>
+  </g>
+  <!-- 中心高光核 -->
+  <circle cx="128" cy="123" r="5.5" fill="#FFFFFF" opacity="0.95"/>
+  <circle cx="127" cy="121" r="2.2" fill="#FFFFFF"/>
+
+  <!-- 散射小星(闪光动感) -->
+  <path d="M84 94 Q85.5 98 89 99.5 Q85.5 101 84 105 Q82.5 101 79 99.5 Q82.5 98 84 94 Z" fill="#FFFFFF" opacity="0.65"/>
+  <path d="M176 152 Q177.2 154.8 180 156 Q177.2 157.2 176 160 Q174.8 157.2 172 156 Q174.8 154.8 176 152 Z" fill="#FFFFFF" opacity="0.50"/>
+</svg>
