@@ -1,0 +1,59 @@
+// Hono 入口(设计 8 节):配置校验 → db → 迁移 → 路由注册 → 启动
+import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { loadConfig } from './config.js';
+import { createDb, getClient } from './db/index.js';
+import { ensureDatabaseSchema } from './db/migrate.js';
+import { RedisService } from './services/redis.js';
+import { AuthService } from './services/auth.js';
+import { createAuthRouter } from './routes/auth.js';
+import type { AppEnv } from './middleware/auth.js';
+import type { LLMService } from './services/llm.js';
+
+async function main(): Promise<void> {
+  const cfg = loadConfig();
+
+  // db
+  const { client } = createDb(cfg.DATABASE_URL);
+  await ensureDatabaseSchema(client);
+  console.log('[db] 连接就绪 + vector 扩展确认');
+
+  // redis(容错:不可用不阻塞)
+  const redis = new RedisService(cfg.REDIS_URL);
+  await redis.connect();
+  console.log(`[redis] ${(await redis.ping()) ? '连接就绪' : '不可用(降级运行)'}`);
+
+  // LLM 网关(4.9 日志/用量钩子)
+  const { LLMService: LLMServiceCtor } = await import('./services/llm.js');
+  let llm: LLMService | null = null;
+  try {
+    llm = LLMServiceCtor.fromConfig(cfg, redis);
+    console.log(`[llm] provider 就绪: ${llm.providerCount} 个`);
+  } catch (e) {
+    console.error(`[llm] ${e instanceof Error ? e.message : e}`);
+  }
+
+  const auth = new AuthService(cfg, redis);
+
+  // ---- 应用 ----
+  const app = new Hono<AppEnv>();
+  app.get('/healthz', async (c) => {
+    const dbOk = await getClient()`SELECT 1`.then(() => true).catch(() => false);
+    const redisOk = await redis.ping();
+    const status = dbOk ? (redisOk ? 'ok' : 'degraded') : 'down';
+    return c.json({ ok: status === 'ok', status, db: dbOk, redis: redisOk, llm: llm?.providerCount ?? 0, time: new Date().toISOString() });
+  });
+
+  // 路由挂载(后续里程碑:resumes / interviews / reports / knowledge)
+  app.route('/api/auth', createAuthRouter(auth, redis));
+
+  const port = cfg.PORT;
+  serve({ fetch: app.fetch, port }, (info) => {
+    console.log(`[server] listening on http://0.0.0.0:${info.port} (${cfg.NODE_ENV})`);
+  });
+}
+
+main().catch((e) => {
+  console.error('[startup] 启动失败:', e instanceof Error ? e.message : e);
+  process.exit(1);
+});

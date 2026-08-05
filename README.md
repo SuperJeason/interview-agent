@@ -8,16 +8,20 @@
 
 ## 当前状态
 
-目录框架已初始化,实施未开始。按 DESIGN.md 第 10 节路线图,从 **M1 地基** 开始:
+**M1 地基进行中**:骨架(config/db/types)、LLM 网关 + streaming(含单测)、知识库(分块/嵌入/检索)已完成并验证;简历解析 + 诊断 pipeline、面试循环、复盘待实施。
 
-1. 项目骨架(config/db/types)
-2. LLM 网关 + streaming(一切的地基)
-3. 知识库(分块/嵌入/检索 + 模型预下载)
-4. 简历解析 + 诊断 pipeline
-5. 面试循环(evaluate/decide + SSE 路由)
-6. 复盘
-7. seed + curl 冒烟测试
+开发环境跑在 Docker(项目根 `docker-compose.yml`),域名 `https://interview.superjeason.qzz.io` → Caddy → `127.0.0.1:10028`。
 
+```bash
+make dev      # 全量启动(db/redis/backend,热重载)
+make test     # vitest(12 用例:增量解析器 + LLM 网关容灾/重试)
+make seed     # demo 用户 + 示例知识文档
+make models   # 预下载嵌入模型(bge-small-zh-v1.5 → ./data/models)
+```
+
+已验收链路:注册/登录/刷新 token、健康检查、知识文档上传 → 分块 → 本地嵌入 → pgvector(HNSW)检索命中。
+
+## 常用命令(实施后可用)
 ## 目录结构(详见 DESIGN.md 第 8 节)
 
 ```

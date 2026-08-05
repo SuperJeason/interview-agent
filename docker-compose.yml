@@ -1,0 +1,88 @@
+# 面试助手 Agent — 开发环境(Docker)
+#
+# 约定(见 docs/DESIGN.md 8 节 / 部署 skill):
+#   - 容器端口只绑定 127.0.0.1,由 Caddy(/etc/caddy/Caddyfile)对外提供 HTTPS
+#   - 域名:interview.superjeason.qzz.io / interview.superjeason.com → 127.0.0.1:10028
+#   - 源码挂载 + 容器内 npm install(匿名卷),backend 热重载(tsx watch)
+#
+# 用法:
+#   docker compose up -d db redis    # 只起基础设施(M1 代码就绪前)
+#   docker compose up -d             # 全量启动
+#   docker compose logs -f backend
+#   docker compose down              # 停止(数据保留在 ./data)
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: interview-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-interview}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?请在 .env 设置 DB_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-interview}
+      TZ: Asia/Shanghai
+    # 不绑定宿主机端口:仅容器内部网络访问(backend 通过服务名 db 连接)
+    # 调试:docker compose exec db psql -U interview -d interview
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-interview} -d ${POSTGRES_DB:-interview}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: interview-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    # 不绑定宿主机端口:仅容器内部网络访问(backend 通过服务名 redis 连接)
+    # 调试:docker compose exec redis redis-cli ping
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  backend:
+    image: node:22-bookworm-slim # 非 alpine:onnxruntime-node 需要 glibc(本地嵌入,4.4)
+    container_name: interview-backend
+    restart: unless-stopped
+    working_dir: /app
+    command: sh -c "npm install --no-audit --no-fund && npm run db:init && npm run db:push && npm run dev"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-interview}:${DB_PASSWORD}@db:5432/${POSTGRES_DB:-interview}
+      REDIS_URL: redis://redis:6379
+      HF_CACHE_DIR: /data/models
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:10028:3000" # Caddy → interview.superjeason.qzz.io
+    volumes:
+      - ./backend:/app
+      - node_modules:/app/node_modules # 命名卷:所有 backend 容器(dev/run)共享依赖
+      - ./data:/data # 嵌入模型缓存 / 导出等
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # frontend(M3 启用):React + Vite + TS
+  # frontend:
+  #   image: node:22-alpine
+  #   container_name: interview-frontend
+  #   restart: unless-stopped
+  #   working_dir: /app
+  #   command: sh -c "npm install --no-audit --no-fund && npm run dev -- --host 0.0.0.0"
+  #   ports:
+  #     - "127.0.0.1:<port>:5173"   # 端口 M3 时从 Caddyfile 动态取下一个空闲
+  #   volumes:
+  #     - ./frontend:/app
+  #     - node_modules:/app/node_modules
+  #   depends_on:
+  #     - backend
+
+volumes:
+  node_modules:

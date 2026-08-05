@@ -1,0 +1,395 @@
+// LLM 网关(设计 5 节 / 8 节):所有 LLM 调用唯一入口。
+// 自研 OpenAI 兼容薄网关(DeepSeek/Qwen/OpenAI 均兼容),内置:
+//   - JSON mode + zod 校验(校验失败带错误重试)
+//   - 网络失败重试(指数退避)+ 多 provider 容灾
+//   - 流式 + 增量 JSON 解析(streamJson)/ 纯文本流(streamText)
+//   - abort 贯穿(调用方 AbortSignal)
+//   - 结构化日志 + Redis 用量计数(4.9)
+import { z } from 'zod';
+import { zodToJsonSchema } from 'zod-to-json-schema';
+import { JsonIncrementalParser, type StreamEvent } from '../streaming.js';
+import type { AppConfig } from '../config.js';
+
+// ============ 错误与类型 ============
+
+export class LLMError extends Error {
+  constructor(
+    message: string,
+    public readonly provider?: string,
+    public readonly retriable = true,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'LLMError';
+  }
+}
+
+export class LLMTimeoutError extends LLMError {
+  constructor(provider?: string) {
+    super(`provider ${provider ?? '?'} 请求超时`, provider);
+    this.name = 'LLMTimeoutError';
+  }
+}
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export interface CallTrace {
+  userId?: string;
+  interviewId?: string;
+  resumeId?: string;
+  action?: string; // interview_step / resume_review / debrief / ...
+}
+
+export interface JsonCallOptions<S extends z.ZodType> {
+  system: string;
+  user?: string;
+  messages?: ChatMessage[]; // 与 user 二选一;user 会追加在最后
+  schema: S;
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+  trace?: CallTrace;
+  signal?: AbortSignal;
+}
+
+export interface StreamJsonOptions<S extends z.ZodType> extends JsonCallOptions<S> {
+  deltaPaths?: string[]; // 需要增量推送的顶层字符串字段
+}
+
+export interface JsonResult<T> {
+  data: T;
+  provider: string;
+  model: string;
+}
+
+export interface CallRecord {
+  provider: string;
+  model: string;
+  kind: 'json' | 'stream';
+  ok: boolean;
+  latencyMs: number;
+  tokensIn: number;
+  tokensOut: number;
+  error?: string;
+  trace?: CallTrace;
+}
+
+export interface ProviderConfig {
+  id: 'deepseek' | 'qwen' | 'openai';
+  apiKey: string;
+  baseUrl: string; // 不含 /chat/completions
+  defaultModel: string;
+}
+
+export interface LLMServiceDeps {
+  providers: ProviderConfig[];
+  fetchImpl?: typeof fetch;
+  onCall?: (record: CallRecord) => void; // 日志/用量钩子(生产:console + redis)
+}
+
+const JSON_MODE_BODY = { type: 'json_object' as const };
+
+// ============ 服务 ============
+
+export class LLMService {
+  private providers: ProviderConfig[];
+  private fetchImpl: typeof fetch;
+  private onCall?: (record: CallRecord) => void;
+
+  constructor(deps: LLMServiceDeps) {
+    if (deps.providers.length === 0) {
+      throw new LLMError('未配置任何 LLM provider(请在 .env 设置 DEEPSEEK_API_KEY / QWEN_API_KEY / OPENAI_API_KEY)', undefined, false);
+    }
+    this.providers = deps.providers;
+    this.fetchImpl = deps.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.onCall = deps.onCall;
+  }
+
+  static fromConfig(cfg: AppConfig, redis?: { hincrby: (k: string, f: string, by?: number) => Promise<void> }): LLMService {
+    const providers: ProviderConfig[] = [];
+    if (cfg.DEEPSEEK_API_KEY) {
+      providers.push({ id: 'deepseek', apiKey: cfg.DEEPSEEK_API_KEY, baseUrl: cfg.DEEPSEEK_BASE_URL, defaultModel: 'deepseek-chat' });
+    }
+    if (cfg.QWEN_API_KEY) {
+      providers.push({ id: 'qwen', apiKey: cfg.QWEN_API_KEY, baseUrl: cfg.QWEN_BASE_URL, defaultModel: 'qwen-plus' });
+    }
+    if (cfg.OPENAI_API_KEY) {
+      providers.push({ id: 'openai', apiKey: cfg.OPENAI_API_KEY, baseUrl: cfg.OPENAI_BASE_URL, defaultModel: 'gpt-4o-mini' });
+    }
+    const onCall = (r: CallRecord) => {
+      // 结构化日志(4.9):stdout JSON,错误带 traceId(路由层生成)
+      const entry: Record<string, unknown> = {
+        ts: new Date().toISOString(),
+        level: r.ok ? 'info' : 'error',
+        event: 'llm_call',
+        provider: r.provider,
+        model: r.model,
+        kind: r.kind,
+        ok: r.ok,
+        latencyMs: r.latencyMs,
+        tokensIn: r.tokensIn,
+        tokensOut: r.tokensOut,
+        ctx: r.trace ?? {},
+      };
+      if (r.error) entry.error = r.error.slice(0, 500);
+      if (r.ok) console.log(JSON.stringify(entry));
+      else console.error(JSON.stringify(entry));
+      // 用量计数(4.9):usage:{userId}:{YYYY-MM},失败静默
+      if (r.trace?.userId && redis) {
+        const key = `usage:${r.trace.userId}:${new Date().toISOString().slice(0, 7)}`;
+        redis.hincrby(key, 'calls', 1).catch(() => {});
+        if (r.tokensIn > 0) redis.hincrby(key, 'tokens_in', r.tokensIn).catch(() => {});
+        if (r.tokensOut > 0) redis.hincrby(key, 'tokens_out', r.tokensOut).catch(() => {});
+        redis.hincrby(key, `provider:${r.provider}`, 1).catch(() => {});
+      }
+    };
+    return new LLMService({ providers, onCall });
+  }
+
+  get providerCount(): number {
+    return this.providers.length;
+  }
+
+  // ============ 非流式 JSON 调用(校验失败带错误重试 1 次 + 网络重试退避 + provider 容灾) ============
+
+  async jsonCall<S extends z.ZodType>(opts: JsonCallOptions<S>): Promise<JsonResult<z.infer<S>>> {
+    const started = Date.now();
+    let lastError: Error | null = null;
+    let zodError: string | null = null;
+
+    for (const provider of this.providers) {
+      const model = opts.model ?? provider.defaultModel;
+      // 每次 provider:zod 失败可重试 1 次;网络类失败重试最多 3 次(退避)
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const t0 = Date.now();
+        try {
+          const body = this.buildBody(provider, model, opts, zodError);
+          const raw = await this.requestJson(provider, body, opts.signal);
+          const parsed = opts.schema.safeParse(raw);
+          if (parsed.success) {
+            const usage = extractUsage(raw);
+            this.emit({ provider: provider.id, model, kind: 'json', ok: true, latencyMs: Date.now() - t0, tokensIn: usage.in, tokensOut: usage.out, trace: opts.trace });
+            return { data: parsed.data, provider: provider.id, model };
+          }
+          zodError = `schema 校验失败: ${formatZodError(parsed.error)}`;
+          this.emit({ provider: provider.id, model, kind: 'json', ok: false, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, error: zodError, trace: opts.trace });
+          continue; // 带错误信息同 provider 重试
+        } catch (e) {
+          const err = e instanceof Error ? e : new Error(String(e));
+          lastError = err;
+          this.emit({ provider: provider.id, model, kind: 'json', ok: false, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, error: err.message, trace: opts.trace });
+          if (err instanceof LLMTimeoutError) break; // 超时直接换 provider
+          if (attempt < 2) await sleep(backoffMs(attempt));
+        }
+      }
+    }
+    const detail = zodError ? `${zodError} | ${lastError?.message ?? ''}` : (lastError?.message ?? '未知错误');
+    throw new LLMError(`所有 provider 均失败: ${detail}`, undefined, false);
+  }
+
+  // ============ 流式 JSON(增量解析 + 校验失败带错误重试) ============
+
+  async *streamJson<S extends z.ZodType>(opts: StreamJsonOptions<S>): AsyncGenerator<StreamEvent> {
+    const started = Date.now();
+    let zodError: string | null = null;
+
+    for (const provider of this.providers) {
+      const model = opts.model ?? provider.defaultModel;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const t0 = Date.now();
+        const parser = new JsonIncrementalParser(opts.deltaPaths ?? []);
+        try {
+          const body = this.buildBody(provider, model, opts, zodError);
+          const res = await this.requestStream(provider, body, opts.signal);
+          const decoder = new TextDecoder();
+          for await (const chunk of res) {
+            const text = decoder.decode(chunk, { stream: true });
+            for (const ev of parser.feed(text)) {
+              if (ev.type === 'complete') {
+                const parsed = opts.schema.safeParse(ev.data);
+                if (!parsed.success) {
+                  zodError = `schema 校验失败: ${formatZodError(parsed.error)}`;
+                  throw new LLMError(zodError, provider.id);
+                }
+                this.emit({ provider: provider.id, model, kind: 'stream', ok: true, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, trace: opts.trace });
+                yield { type: 'complete', data: parsed.data };
+                return;
+              }
+              yield ev;
+            }
+          }
+          throw new LLMError('流式响应未产生完整 JSON', provider.id);
+        } catch (e) {
+          const err = e instanceof Error ? e : new Error(String(e));
+          this.emit({ provider: provider.id, model, kind: 'stream', ok: false, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, error: err.message, trace: opts.trace });
+          if (err instanceof LLMTimeoutError || (opts.signal?.aborted)) throw err;
+          if (attempt < 2) await sleep(backoffMs(attempt));
+          // 换 provider 或重试:丢弃已收到的 delta(4.1.8 前端已处理)
+        }
+      }
+    }
+    throw new LLMError(`所有 provider 流式调用均失败: ${zodError ?? '未知错误'}`, undefined, false);
+  }
+
+  // ============ 纯文本流式 ============
+
+  async *streamText(opts: Omit<JsonCallOptions<z.ZodType>, 'schema'> & { system: string }): AsyncGenerator<string> {
+    const started = Date.now();
+    for (const provider of this.providers) {
+      const model = opts.model ?? provider.defaultModel;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const t0 = Date.now();
+        try {
+          const body = this.buildBody(provider, model, opts);
+          const res = await this.requestStream(provider, body, opts.signal);
+          const decoder = new TextDecoder();
+          for await (const chunk of res) {
+            const text = decoder.decode(chunk, { stream: true });
+            const deltas = parseSseDeltas(text);
+            for (const d of deltas) yield d;
+          }
+          this.emit({ provider: provider.id, model, kind: 'stream', ok: true, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, trace: opts.trace });
+          return;
+        } catch (e) {
+          const err = e instanceof Error ? e : new Error(String(e));
+          this.emit({ provider: provider.id, model, kind: 'stream', ok: false, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, error: err.message, trace: opts.trace });
+          if (err instanceof LLMTimeoutError || opts.signal?.aborted) throw err;
+          if (attempt < 2) await sleep(backoffMs(attempt));
+        }
+      }
+    }
+    throw new LLMError('所有 provider 文本流式调用均失败', undefined, false);
+  }
+
+  // ============ 内部 ============
+
+  private buildBody<S extends z.ZodType>(
+    provider: ProviderConfig,
+    model: string,
+    opts: Omit<JsonCallOptions<S>, 'schema'> & { schema?: z.ZodType },
+    zodError: string | null = null,
+  ): Record<string, unknown> {
+    let system = opts.system;
+    if (opts.schema) {
+      const schemaText = JSON.stringify(zodToJsonSchema(opts.schema, { target: 'openApi3' }));
+      system += `\n\n你必须只输出一个严格符合以下 JSON Schema 的 JSON 对象(不要输出任何其他内容,不要用 markdown 包裹):\n${schemaText}`;
+    }
+    if (zodError) {
+      system += `\n\n注意:你上一次的输出未通过校验——${zodError}\n请修正后重新输出。`;
+    }
+    const messages: ChatMessage[] = [{ role: 'system', content: system }];
+    if (opts.messages) messages.push(...opts.messages);
+    if (opts.user) messages.push({ role: 'user', content: opts.user });
+    const body: Record<string, unknown> = {
+      model,
+      messages,
+      temperature: opts.temperature ?? 0.2,
+      stream: false,
+    };
+    if (opts.maxTokens) body.max_tokens = opts.maxTokens;
+    if (opts.schema) body.response_format = JSON_MODE_BODY;
+    return body;
+  }
+
+  private async requestJson(provider: ProviderConfig, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    const res = await this.fetchImpl(`${provider.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.apiKey}` },
+      body: JSON.stringify({ ...body, stream: false }),
+      signal: this.combineSignal(signal, 60_000),
+    });
+    if (!res.ok) {
+      const text = (await res.text()).slice(0, 300);
+      throw new LLMError(`provider ${provider.id} HTTP ${res.status}: ${text}`, provider.id);
+    }
+    const data = (await res.json()) as Record<string, unknown>;
+    const content = (data as any)?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || content.trim() === '') {
+      throw new LLMError(`provider ${provider.id} 响应缺少 message.content`, provider.id);
+    }
+    try {
+      return JSON.parse(content) as unknown;
+    } catch {
+      throw new LLMError(`provider ${provider.id} 响应不是合法 JSON`, provider.id);
+    }
+  }
+
+  private async requestStream(provider: ProviderConfig, body: Record<string, unknown>, signal?: AbortSignal): Promise<ReadableStream<Uint8Array>> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${provider.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.apiKey}` },
+        body: JSON.stringify({ ...body, stream: true }),
+        signal: this.combineSignal(signal, 120_000),
+      });
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      if (err.name === 'TimeoutError' || err.name === 'AbortError') throw new LLMTimeoutError(provider.id);
+      throw new LLMError(`provider ${provider.id} 网络错误: ${err.message}`, provider.id);
+    }
+    if (!res.ok || !res.body) {
+      const text = (await res.text().catch(() => '')).slice(0, 300);
+      throw new LLMError(`provider ${provider.id} HTTP ${res.status}: ${text}`, provider.id);
+    }
+    return res.body;
+  }
+
+  // 调用方 signal 优先;无 signal 时用内部超时
+  private combineSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+    if (signal) return signal;
+    return AbortSignal.timeout(timeoutMs);
+  }
+
+  private emit(record: CallRecord): void {
+    try {
+      this.onCall?.(record);
+    } catch {
+      /* 钩子失败不影响主流程 */
+    }
+  }
+}
+
+// ============ 工具函数 ============
+
+function backoffMs(attempt: number): number {
+  return Math.min(100 * 2 ** attempt, 2000);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function formatZodError(err: z.ZodError): string {
+  return err.issues
+    .slice(0, 5)
+    .map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`)
+    .join('; ');
+}
+
+function extractUsage(raw: unknown): { in: number; out: number } {
+  const u = (raw as any)?.usage;
+  return { in: u?.prompt_tokens ?? 0, out: u?.completion_tokens ?? 0 };
+}
+
+// OpenAI 兼容 SSE 流解析:data: {...}\n\n,提取 choices[0].delta.content
+function parseSseDeltas(text: string): string[] {
+  const out: string[] = [];
+  const lines = text.split('\n');
+  for (const line of lines) {
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (payload === '[DONE]') continue;
+    try {
+      const obj = JSON.parse(payload) as any;
+      const delta = obj?.choices?.[0]?.delta?.content;
+      if (typeof delta === 'string') out.push(delta);
+    } catch {
+      /* 半行数据,跳过 */
+    }
+  }
+  return out;
+}
