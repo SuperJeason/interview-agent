@@ -148,6 +148,41 @@ export const reviewCompareSchema = z.object({
   new_issues: z.array(resumeIssueSchema),
 });
 
+// 诊断 pipeline 中间产物(4.2 ②③④⑤)
+export const jdAnalysisSchema = z.object({
+  hard_requirements: z.array(z.string()).default([]),
+  soft_requirements: z.array(z.string()).default([]),
+  keywords: z.array(z.string()).default([]),
+  tech_stack: z.array(z.string()).default([]),
+  level_signals: z.string().default(''),
+});
+export type JdAnalysis = z.infer<typeof jdAnalysisSchema>;
+
+export const jdMatchSchema = z.object({
+  matched: z.array(z.string()).default([]),
+  missing: z.array(z.string()).default([]),
+  match_score: z.number().min(0).max(100),
+  suggestion: z.string().default(''),
+});
+export type JdMatch = z.infer<typeof jdMatchSchema>;
+
+export const sectionReviewSchema = z.object({
+  score: z.number().min(1).max(5),
+  issues: z.array(resumeIssueSchema).default([]),
+});
+export type SectionReview = z.infer<typeof sectionReviewSchema>;
+
+export const hardCheckSchema = z.object({
+  hard_errors: z.array(z.string()).default([]),
+});
+export type HardCheck = z.infer<typeof hardCheckSchema>;
+
+// report 阶段 LLM 只输出维度分/缺口/优先级(issues 来自④,overall 代码加权,4.2 ⑥)
+export const reportDraftSchema = resumeReviewSchema
+  .omit({ overall_score: true, issues: true, hard_errors: true })
+  .extend({ dimensions: z.array(z.object({ name: z.string(), score: z.number().min(1).max(5), weight: z.number(), summary: z.string(), evidence: z.string() })) });
+export type ReportDraft = z.infer<typeof reportDraftSchema>;
+
 // ============ 复盘报告(设计 4.5) ============
 
 export const reportJsonSchema = z.object({

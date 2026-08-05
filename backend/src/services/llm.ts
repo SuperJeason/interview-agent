@@ -41,6 +41,7 @@ export interface CallTrace {
   interviewId?: string;
   resumeId?: string;
   action?: string; // interview_step / resume_review / debrief / ...
+  section?: string; // 逐节诊断的节标记
 }
 
 export interface JsonCallOptions<S extends z.ZodType> {
