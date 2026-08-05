@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, FileText, Target, BookOpen, TrendingUp, Sparkles, CheckCircle2,
-  ChevronDown, Lightbulb,
+  ChevronDown, Lightbulb, RotateCcw, Loader2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -20,6 +20,22 @@ export default function HistoryDetail() {
   const nav = useNavigate()
   const [report, setReport] = useState<ReportJson | null>(null)
   const [notFound, setNotFound] = useState(false)
+  const [reopening, setReopening] = useState(false)
+
+  // 恢复继续作答:回到对话页继续回答,再次结束会重新生成报告
+  async function reopen() {
+    if (!id || reopening) return
+    setReopening(true)
+    try {
+      await api(`/interviews/${id}/reopen`, { method: 'POST', body: {} })
+      toast.success('已恢复面试,可继续作答')
+      nav(`/interviews/${id}`)
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '恢复失败')
+    } finally {
+      setReopening(false)
+    }
+  }
 
   useEffect(() => {
     if (!id) return
@@ -63,7 +79,18 @@ export default function HistoryDetail() {
         <span className="mx-1 h-4 w-px bg-border" />
         <FileText className="size-4 text-primary" />
         <h2 className="font-display font-semibold tracking-tight">复盘报告</h2>
-        <Badge variant="outline" className="tnum ml-auto text-[10px]">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={reopen}
+          disabled={reopening}
+          className="ml-auto shrink-0 rounded-lg"
+          title="恢复到进行中状态,继续回答上次没答完的问题;再次结束会重新生成报告"
+        >
+          {reopening ? <Loader2 className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}
+          {reopening ? '恢复中…' : '继续作答'}
+        </Button>
+        <Badge variant="outline" className="tnum shrink-0 text-[10px]">
           总分 {report.overall_score}
         </Badge>
       </div>

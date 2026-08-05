@@ -187,6 +187,9 @@ export function createInterviewsRouter(
         })) {
           if (ev.type === 'question_delta') {
             await stream.writeSSE({ event: 'question_delta', data: JSON.stringify({ text: ev.text }) });
+          } else if (ev.type === 'thinking') {
+            // 面试官思考过程流式展示(reasoning_content;模型不输出时事件不出现)
+            await stream.writeSSE({ event: 'thinking_delta', data: JSON.stringify({ text: ev.text }) });
           } else if (ev.type === 'guidance') {
             await stream.writeSSE({ event: 'guidance', data: JSON.stringify(ev.guidance) });
           } else if (ev.type === 'decision') {
@@ -253,6 +256,8 @@ export function createInterviewsRouter(
         })) {
           if (ev.type === 'question_delta') {
             await stream.writeSSE({ event: 'question_delta', data: JSON.stringify({ text: ev.text }) });
+          } else if (ev.type === 'thinking') {
+            await stream.writeSSE({ event: 'thinking_delta', data: JSON.stringify({ text: ev.text }) });
           } else if (ev.type === 'decision') {
             finalState = ev.state;
             decisionData = ev.decision;
@@ -301,6 +306,95 @@ export function createInterviewsRouter(
     });
   });
 
+  // 恢复继续作答(4.x):已结束的面试重新回到 in_progress,可继续 answer/skip;
+  // 再次 finish 时重新生成报告覆盖旧报告。
+  router.post('/:id/reopen', async (c) => {
+    const userId = c.get('userId');
+    const id = c.req.param('id');
+    const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!row) return c.json({ error: '面试不存在' }, 404);
+    const state = interviewStateSchema.parse(row.stateJson);
+    if (state.status !== 'finished') return c.json({ error: '面试进行中,无需恢复' }, 409);
+
+    // 并发闸:恢复后计入进行中面试数
+    const active = await redis.incr(`active_interviews:${userId}`, 86400);
+    if (active > cfg.MAX_ACTIVE_INTERVIEWS) {
+      await redis.decr(`active_interviews:${userId}`);
+      return c.json({ error: `进行中的面试已达上限(${cfg.MAX_ACTIVE_INTERVIEWS})场,请先结束其他面试` }, 409);
+    }
+
+    state.status = 'in_progress';
+    const updated = await updateWithVersion(interviews, id, { stateJson: state, status: 'in_progress', finishedAt: null }, row.version);
+    if (!updated) {
+      await redis.decr(`active_interviews:${userId}`);
+      return c.json({ error: '状态已变更,请刷新' }, 409);
+    }
+    return c.json({ ok: true, status: 'in_progress' });
+  });
+
+  // 从某道题重新开始(4.3 fork):保留此前对话,从第 fromRound+1 题分出一个新会话
+  // (从 0 开始的轮索引;新会话 rounds 截断到 fromRound+1,状态独立)
+  router.post('/:id/branches', async (c) => {
+    const userId = c.get('userId');
+    const id = c.req.param('id');
+    const body = z
+      .object({ fromRound: z.number().int().min(0), name: z.string().max(128).optional() })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'fromRound 无效' }, 400);
+
+    const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!row) return c.json({ error: '面试不存在' }, 404);
+    const state = interviewStateSchema.parse(row.stateJson);
+    if (body.data.fromRound >= state.rounds.length) {
+      return c.json({ error: 'fromRound 超出对话范围' }, 400);
+    }
+
+    // 并发闸:新会话同样占一个进行中名额
+    const active = await redis.incr(`active_interviews:${userId}`, 86400);
+    if (active > cfg.MAX_ACTIVE_INTERVIEWS) {
+      await redis.decr(`active_interviews:${userId}`);
+      return c.json({ error: `进行中的面试已达上限(${cfg.MAX_ACTIVE_INTERVIEWS})场,请先结束其他面试` }, 409);
+    }
+
+    try {
+      // 分支状态:截断到 fromRound+1 轮(保留此前全部对话);若该轮是已完成题,
+      // 则作为新会话的当前题(question 保留,answer 清空重新作答)
+      const branchState: InterviewState = JSON.parse(JSON.stringify(state));
+      branchState.rounds = state.rounds.slice(0, body.data.fromRound + 1);
+      const last = branchState.rounds[branchState.rounds.length - 1];
+      if (last && last.answer) {
+        last.answer = '';
+        last.eval = null;
+      }
+      // 计数与标签按截断后的轮数对齐(避免复盘消费到分支点之后的数据)
+      branchState.question_counts = branchState.question_counts.slice(0, Math.max(1, branchState.rounds.length));
+      if (branchState.question_counts.length === 0) branchState.question_counts = [{ followups: 0, guides: 0 }];
+      branchState.tags = branchState.tags.filter((t) => t.round_index < branchState.rounds.length);
+      branchState.status = 'in_progress';
+
+      const [newRow] = await getDb()
+        .insert(interviews)
+        .values({
+          userId,
+          resumeId: row.resumeId,
+          configJson: row.configJson,
+          stateJson: branchState,
+          status: 'in_progress',
+          version: 1,
+          parentId: row.id,
+          rootId: row.rootId ?? row.id,
+          branchPointRound: body.data.fromRound,
+          name: body.data.name ?? `第${body.data.fromRound + 1}题重新开始`,
+        })
+        .returning({ id: interviews.id });
+      if (!newRow) throw new Error('分支创建失败');
+      return c.json({ id: newRow.id }, 201);
+    } catch (e) {
+      await redis.decr(`active_interviews:${userId}`);
+      throw e;
+    }
+  });
+
   // 复盘报告
   router.get('/:id/report', async (c) => {
     const userId = c.get('userId');
@@ -330,7 +424,11 @@ export function createInterviewsRouter(
 
     return streamSSE(c, async (stream) => {
       try {
-        for await (const delta of llm.streamText({ system, user: body.data.message, trace: { userId, interviewId: id, action: 'report_chat' } })) {
+        // 思考过程(reasoning_content)同样透传:report/chat 是纯文本流,回调转发
+        for await (const delta of llm.streamText(
+          { system, user: body.data.message, trace: { userId, interviewId: id, action: 'report_chat' } },
+          (reasoning) => void stream.writeSSE({ event: 'thinking_delta', data: JSON.stringify({ text: reasoning }) }),
+        )) {
           await stream.writeSSE({ event: 'delta', data: JSON.stringify({ text: delta }) });
         }
       } catch (e) {

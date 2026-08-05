@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, Send, SkipForward, Square, FileText, MessageSquare, Bot, Lightbulb,
   BookOpen, ChevronDown, CheckCircle2, Sparkles, Target, TrendingUp, Loader2, ClipboardCheck,
-  GitFork, Copy, Check,
+  GitFork, Copy, Check, RotateCcw,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -431,23 +431,54 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
               </Button>
             </div>
 
-            {/* 编辑器 */}
-            <Textarea
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  if (input.trim() && !busy) send()
-                }
-              }}
-              placeholder={busy ? 'AI 正在作答,稍候可继续输入…' : '输入你的回答…'}
-              rows={1}
-              className="min-h-0 max-h-[168px] w-full resize-none border-0 bg-transparent px-4 pt-2.5 text-[14px] leading-relaxed caret-primary shadow-none focus-visible:ring-0 disabled:opacity-60"
-              disabled={busy}
-            />
+            {/* 编辑器 + 发送/停止按钮(框内右下角,同位切换) */}
+            <div className="relative">
+              <Textarea
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    if (input.trim() && !busy) send()
+                  }
+                }}
+                placeholder={busy ? 'AI 正在作答,稍候可继续输入…' : '输入你的回答…'}
+                rows={1}
+                className="min-h-0 max-h-[168px] w-full resize-none border-0 bg-transparent px-4 pr-12 pt-2.5 text-[14px] leading-relaxed caret-primary shadow-none focus-visible:ring-0 disabled:opacity-60"
+                disabled={busy}
+              />
+              {/* 框内右下角操作钮:空闲=发送,busy=停止,同位置切换(肌肉记忆一致) */}
+              <div className="absolute right-2.5 bottom-2 flex items-center">
+                {busy ? (
+                  <Button
+                    onClick={stop}
+                    size="icon-sm"
+                    title="停止生成"
+                    aria-label="停止生成"
+                    className="size-8 animate-in fade-in-0 zoom-in-95 rounded-full bg-destructive text-white shadow-[0_2px_10px_-4px_color-mix(in_oklch,var(--destructive)_50%,transparent),inset_0_1px_0_color-mix(in_oklch,white_18%,transparent)] ring-4 ring-destructive/15 transition-all duration-200 hover:bg-destructive/85 hover:ring-destructive/25 active:scale-95 active:translate-y-px"
+                  >
+                    <Square className="size-3.5" fill="currentColor" />
+                  </Button>
+                ) : (
+                  <Button
+                    onClick={send}
+                    size="icon-sm"
+                    title="发送"
+                    aria-label="发送"
+                    className={cn(
+                      'size-8 rounded-full bg-gradient-to-br from-primary to-blue-500 text-primary-foreground shadow-[0_2px_10px_-4px_color-mix(in_oklch,var(--primary)_55%,transparent)] transition-all duration-200 ease-out active:scale-95 dark:from-blue-400 dark:to-blue-600',
+                      input.trim()
+                        ? 'scale-100 opacity-100 hover:scale-105 hover:brightness-110'
+                        : 'pointer-events-none scale-90 opacity-40',
+                    )}
+                  >
+                    <Send className="size-4" />
+                  </Button>
+                )}
+              </div>
+            </div>
 
-            {/* 状态栏:快捷键提示 / 作答中 + 发送区 */}
+            {/* 状态栏:快捷键提示 / 作答中 */}
             <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
               <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/70">
                 {busy ? (
@@ -465,33 +496,6 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
                     <kbd className="rounded-[5px] border border-border bg-muted/70 px-1 py-px font-mono text-[10px] leading-none text-muted-foreground">Shift + Enter</kbd>
                     <span>换行</span>
                   </>
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {busy ? (
-                  <Button
-                    onClick={stop}
-                    size="icon-sm"
-                    title="停止生成"
-                    className="size-8 animate-in fade-in-0 zoom-in-95 rounded-full bg-destructive text-white shadow-[0_2px_10px_-4px_color-mix(in_oklch,var(--destructive)_45%,transparent)] transition-all duration-200 hover:bg-destructive/85 active:translate-y-px"
-                  >
-                    <Square className="size-3.5" fill="currentColor" />
-                  </Button>
-                ) : (
-                  <Button
-                    onClick={send}
-                    size="icon-sm"
-                    title="发送"
-                    className={cn(
-                      'size-8 rounded-full bg-gradient-to-br from-primary to-blue-500 text-primary-foreground shadow-[0_2px_10px_-4px_color-mix(in_oklch,var(--primary)_55%,transparent)] transition-all duration-200 ease-out active:scale-95 dark:from-blue-400 dark:to-blue-600',
-                      // 有输入才出现:淡入 + 缩放(cherry-studio 风格);send() 内部已有空输入拦截
-                      input.trim()
-                        ? 'scale-100 opacity-100 hover:scale-105 hover:brightness-110'
-                        : 'pointer-events-none scale-75 opacity-0',
-                    )}
-                  >
-                    <Send className="size-4" />
-                  </Button>
                 )}
               </div>
             </div>
@@ -652,12 +656,28 @@ function ReportView({ report, onBack, activeId }: { report: ReportJson; onBack: 
   const [chatOut, setChatOut] = useState('')
   const [chatThinking, setChatThinking] = useState('')
   const [chatBusy, setChatBusy] = useState(false)
+  const [reopening, setReopening] = useState(false)
+
+  // 恢复继续作答:面试回到 in_progress,可继续回答;再次结束会重新生成报告
+  async function reopen() {
+    if (!activeId || reopening) return
+    setReopening(true)
+    try {
+      await api(`/interviews/${activeId}/reopen`, { method: 'POST', body: {} })
+      toast.success('已恢复面试,可继续作答')
+      onBack()
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '恢复失败')
+    } finally {
+      setReopening(false)
+    }
+  }
 
   async function ask() {
     if (!chatMsg.trim() || chatBusy || !activeId) return
     setChatBusy(true)
     setChatOut('')
-    setChatThinking('')
+    setChatThinking('') // 新问题开始:清掉上一问的思考块
     try {
       await ssePost(
         `/interviews/${activeId}/report/chat`,
@@ -674,7 +694,7 @@ function ReportView({ report, onBack, activeId }: { report: ReportJson; onBack: 
       toast.error(e instanceof ApiError ? e.message : '追问失败')
     } finally {
       setChatBusy(false)
-      setChatThinking('')
+      // 思考块保留(open-webui 式折叠),下次提问时清空
     }
   }
 
@@ -686,6 +706,17 @@ function ReportView({ report, onBack, activeId }: { report: ReportJson; onBack: 
             <ArrowLeft className="size-4" /> 返回对话
           </Button>
           <h2 className="text-lg font-semibold tracking-tight">复盘报告</h2>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={reopen}
+            disabled={reopening}
+            className="ml-auto shrink-0 rounded-lg"
+            title="恢复到进行中状态,继续回答上次没答完的问题;再次结束会重新生成报告"
+          >
+            <RotateCcw className="size-3.5" />
+            {reopening ? '恢复中…' : '继续作答'}
+          </Button>
         </div>
 
         <div className="flex flex-col gap-4">
@@ -826,12 +857,7 @@ function ReportView({ report, onBack, activeId }: { report: ReportJson; onBack: 
                 提问
               </Button>
             </div>
-            {chatThinking && (
-              <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-border/80 bg-muted/30 px-3 py-2 text-xs italic leading-relaxed text-muted-foreground">
-                <Sparkles className="mt-0.5 size-3 shrink-0 text-primary" />
-                <p className="min-w-0 whitespace-pre-wrap">{chatThinking}</p>
-              </div>
-            )}
+            {chatThinking && <ThinkingBlock content={chatThinking} streaming={chatBusy} />}
             {chatOut && (
               <div className="mt-3 whitespace-pre-wrap rounded-xl border border-primary/20 bg-primary/[0.04] p-4 text-[13px] leading-relaxed">
                 {chatOut}
