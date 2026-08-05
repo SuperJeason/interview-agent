@@ -125,4 +125,6 @@
   }
 }
 
-html, body, #root { height: 100%; }
+html, body, #root { height: 100%; margin: 0; padding: 0; }
+body { overflow: hidden; } /* 页面级滚动一律由内部 ScrollArea 接管,杜绝整体滚动条 */
+* { box-sizing: border-box; }
