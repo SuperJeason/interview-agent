@@ -71,20 +71,21 @@ services:
       redis:
         condition: service_healthy
 
-  # frontend(M3 启用):React + Vite + TS
-  # frontend:
-  #   image: node:22-alpine
-  #   container_name: interview-frontend
-  #   restart: unless-stopped
-  #   working_dir: /app
-  #   command: sh -c "npm install --no-audit --no-fund && npm run dev -- --host 0.0.0.0"
-  #   ports:
-  #     - "127.0.0.1:<port>:5173"   # 端口 M3 时从 Caddyfile 动态取下一个空闲
-  #   volumes:
-  #     - ./frontend:/app
-  #     - node_modules:/app/node_modules
-  #   depends_on:
-  #     - backend
+  # frontend(M3):React + Vite + TS dev server;Caddy 路径分流 /api/* → backend
+  frontend:
+    image: node:22-bookworm-slim
+    container_name: interview-frontend
+    restart: unless-stopped
+    working_dir: /app
+    command: sh -c "npm install --no-audit --no-fund && npm run dev -- --host 0.0.0.0"
+    ports:
+      - "127.0.0.1:10029:5173" # Caddy → / 走 Vite(含 HMR ws)
+    volumes:
+      - ./frontend:/app
+      - node_modules_fe:/app/node_modules
+    depends_on:
+      - backend
 
 volumes:
   node_modules:
+  node_modules_fe:
