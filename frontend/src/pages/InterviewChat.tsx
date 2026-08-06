@@ -167,15 +167,25 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
       .catch(() => {})
   }, [id, loadState])
 
-  // 从 state.rounds 重建消息(question → initial_answer → guide → answer),时序完整可回看
+  // 从 state.rounds 重建消息,时序:题目 → 初次回答(引导前)→ 引导 → 重答
+  // 无重答时:题目 → 回答 → 引导(与实时 SSE 追加顺序一致,刷新不回退错位)
   useEffect(() => {
     if (!state) return
     const m: Msg[] = []
     state.rounds.forEach((r: Round, ri: number) => {
       if (r.question) m.push({ kind: 'ai', text: r.question, round: ri, reasoning: r.reasoning })
-      if (r.initial_answer) m.push({ kind: 'user', text: r.initial_answer, initial: true })
+      if (r.initial_answer) {
+        // 引导后重答:初次回答弱化展示,排在引导前
+        m.push({ kind: 'user', text: r.initial_answer, initial: true })
+      } else if (r.answer) {
+        // 无重答:唯一回答排在引导前
+        m.push({ kind: 'user', text: r.answer })
+      }
       if (r.guide) m.push({ kind: 'guide', text: r.guide })
-      if (r.answer) m.push({ kind: 'user', text: r.answer })
+      if (r.initial_answer && r.answer) {
+        // 引导后重答:正式回答排在引导后
+        m.push({ kind: 'user', text: r.answer })
+      }
     })
     setMsgs(m)
     // 本轮已落库(含 reasoning),瞬时思考块不再需要,避免与持久化块重复渲染
