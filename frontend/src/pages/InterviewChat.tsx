@@ -251,9 +251,25 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
     }
   }
 
+  // 已结束的面试:发送/跳过前自动恢复(reopen)→ 继续走正常流程,再次结束会重新生成报告
+  async function ensureActive(): Promise<boolean> {
+    if (state?.status !== 'finished') return true
+    if (!id) return false
+    try {
+      await api(`/interviews/${id}/reopen`, { method: 'POST', body: {} })
+      toast.success('已恢复面试,继续作答')
+      await loadState()
+      return true
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '恢复失败')
+      return false
+    }
+  }
+
   async function send() {
     const text = input.trim()
     if (!text || !id || busy) return
+    if (!(await ensureActive())) return
     setInput('')
     setBusy(true)
     appendMsg({ kind: 'user', text })
@@ -284,6 +300,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
 
   async function skip() {
     if (!id || busy) return
+    if (!(await ensureActive())) return
     setBusy(true)
     try {
       await runStep(`/interviews/${id}/skip`, {})
@@ -353,23 +370,32 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
               <span className="hidden sm:inline">查看报告</span>
             </Button>
           )}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setConfirmFinish(true)}
-            disabled={busy}
-            className="shrink-0 rounded-lg"
-            title="结束并复盘"
-          >
-            <FileText className="size-4" />
-            <span className="hidden sm:inline">结束并复盘</span>
-          </Button>
+          {state?.status !== 'finished' && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirmFinish(true)}
+              disabled={busy}
+              className="shrink-0 rounded-lg"
+              title="结束并复盘"
+            >
+              <FileText className="size-4" />
+              <span className="hidden sm:inline">结束并复盘</span>
+            </Button>
+          )}
         </div>
       </div>
 
       {/* 消息区:窄居中列,同 open-webui 对话排版 */}
       <ScrollArea className="flex-1" ref={scrollRef}>
         <div className="mx-auto flex max-w-[44rem] flex-col gap-5 p-4 pb-8 md:p-6">
+          {/* 已结束会话:提示可直接恢复继续 */}
+          {state?.status === 'finished' && (
+            <div className="flex items-center gap-2 rounded-lg border border-primary/20 bg-primary/[0.05] px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+              <RotateCcw className="size-3.5 shrink-0 text-primary" />
+              这场面试已结束,直接发送消息即可恢复继续作答;再次结束会重新生成复盘报告。
+            </div>
+          )}
           {msgs.length === 0 && (
             <div className="flex flex-col items-center gap-4 py-28 text-center">
               <BotAvatar size="lg" />
