@@ -255,7 +255,13 @@ export class ReplanningInterviewer {
     const hasPending = state.rounds.length > 0 && state.rounds[state.rounds.length - 1]!.answer === '';
     const answeredRounds = hasPending ? state.rounds.length - 1 : state.rounds.length;
     const finished = decision.action === 'finish' || answeredRounds >= opts.counters.maxRounds;
-    if (finished) state.status = 'finished';
+    if (finished) {
+      state.status = 'finished';
+      // 收尾语(agent 主动结束):LLM 未给出时用兜底文案;
+      // 透传给 decision(前端实时追加「面试结束」气泡),同时落库 finish_message(刷新后重建)
+      state.finish_message = decision.closing_message?.trim() || FALLBACK_FINISH_MESSAGE;
+      decision.closing_message = state.finish_message;
+    }
     yield { type: 'decision', decision, state, finished };
   }
 
@@ -343,6 +349,7 @@ export class ReplanningInterviewer {
       '',
       '## 任务',
       '输出 AgentDecision JSON,严格符合 schema,reason 必须可审计。',
+      'action=finish 时,closing_message 写 1-2 句面向用户的收尾语(告知面试结束、复盘报告即将生成);其余 action 置 null。',
     ].join('\n');
 
     const user = [
@@ -404,10 +411,13 @@ export function applySafetyNet(decision: AgentDecision, counters: QuestionCounte
   }
   // agent 主动 finish 需最小轮数(防首题即结束)
   if (d.action === 'finish' && counters.totalRounds < counters.minAgentFinishRounds) {
-    d = { ...d, action: 'new_question', reason: `${d.reason}(轮数不足 ${counters.minAgentFinishRounds},不能提前结束)` };
+    d = { ...d, action: 'new_question', closing_message: null, reason: `${d.reason}(轮数不足 ${counters.minAgentFinishRounds},不能提前结束)` };
   }
   return d;
 }
+
+// agent 主动结束时的兜底收尾语(LLM 未给出 closing_message 时使用)
+export const FALLBACK_FINISH_MESSAGE = '面试到此结束,感谢你的参与。复盘报告正在生成中,稍后即可查看。';
 
 export function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));

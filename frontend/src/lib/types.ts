@@ -50,12 +50,14 @@ export interface InterviewState {
   rounds: Round[]
   tags: EvalTag[]
   status: 'in_progress' | 'finished'
+  finish_message?: string // 面试官收尾语(agent 主动结束时展示结束气泡)
 }
 
 export interface AgentDecision {
   action: 'followup' | 'guide' | 'new_question' | 'finish'
   guidance: { kind: string; content: string } | null
   next_question: string | null
+  closing_message?: string | null // action == finish 时:面试官收尾语
   directions: string[]
   difficulty_delta: -1 | 0 | 1
   used_context: boolean

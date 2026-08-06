@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import {
   ArrowLeft, AlertTriangle, Send, SkipForward, Square, FileText, MessageSquare, Bot, Lightbulb,
   BookOpen, ChevronDown, CheckCircle2, Sparkles, Target, TrendingUp, Loader2, ClipboardCheck,
-  GitFork, Copy, Check, RotateCcw,
+  GitFork, Copy, Check, RotateCcw, Flag,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -26,7 +26,7 @@ import ThinkingBlock from '@/components/app/ThinkingBlock'
 const Markdown = lazy(() => import('@/components/app/Markdown'))
 
 interface Msg {
-  kind: 'user' | 'ai' | 'guide'
+  kind: 'user' | 'ai' | 'guide' | 'finish'
   text: string
   round?: number // AI 历史消息对应的轮次索引(用于消息级 fork)
   initial?: boolean // 引导前的初次回答(弱化展示)
@@ -192,6 +192,10 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
         m.push({ kind: 'user', text: r.answer })
       }
     })
+    // agent 主动结束:收尾气泡排最后(刷新/直达已结束会话时重建)
+    if (state.status === 'finished' && state.finish_message) {
+      m.push({ kind: 'finish', text: state.finish_message })
+    }
     setMsgs(m)
     // 本轮已落库(含 reasoning),瞬时思考块不再需要,避免与持久化块重复渲染
     setThinking('')
@@ -285,6 +289,14 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
         debrief_queued: () => {
           // 异步复盘已入队:开始轮询状态(报告后台生成,前端不再同步等待)
           if (id) startDebriefPolling(id)
+        },
+        // agent 主动结束(finished: true):实时追加「面试结束」气泡(与引导同款渲染),
+        // 收尾语由后端保证(closing_message 兜底);刷新后由 state.finish_message 重建
+        decision: (d) => {
+          if (d.finished && d.decision?.closing_message) {
+            setThinkingDone(true)
+            appendMsg({ kind: 'finish', text: d.decision.closing_message })
+          }
         },
         error: (e) => {
           toast.error(e.error)
@@ -451,9 +463,9 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
           )}
           {msgs.map((m, i) => {
             const showActions = !(busy && i === msgs.length - 1)
-            // 思考块插在最后一条 AI 消息上方(cherry-studio 顺序:思考 → 题目);
+            // 思考块插在最后一条 AI/结束消息上方(cherry-studio 顺序:思考 → 题目/收尾);
             // 不依赖 busy:完成后折叠行保留,下一轮 runStep 才清空
-            const thinkingAbove = !!thinking && i === msgs.length - 1 && m.kind === 'ai'
+            const thinkingAbove = !!thinking && i === msgs.length - 1 && (m.kind === 'ai' || m.kind === 'finish')
             return (
               <Fragment key={i}>
                 {thinkingAbove && <ThinkingBlock content={thinking} streaming={!thinkingDone} />}
@@ -493,6 +505,23 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
                     {showActions && (
                       <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
                         <MsgActionButton onClick={() => copyMsg(i, m.text)} title="复制引导">
+                          {copiedIdx === i ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
+                        </MsgActionButton>
+                      </div>
+                    )}
+                  </div>
+                ) : m.kind === 'finish' ? (
+                  // agent 主动结束:与「面试官引导」同款卡片,绿调区分;思考块插其上方
+                  <div className="group flex flex-col gap-1">
+                    <div className="w-full rounded-xl border border-emerald-500/20 bg-emerald-500/[0.06] px-4 py-3">
+                      <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                        <Flag className="size-3.5" /> 面试官 · 面试结束
+                      </div>
+                      <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-foreground/90">{m.text}</p>
+                    </div>
+                    {showActions && (
+                      <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+                        <MsgActionButton onClick={() => copyMsg(i, m.text)} title="复制收尾语">
                           {copiedIdx === i ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
                         </MsgActionButton>
                       </div>
@@ -542,8 +571,8 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
               </Fragment>
             )
           })}
-          {/* 思考过程:默认折叠可点开(cherry-studio 风格);无 AI 气泡时置于消息流底部(用户回答之后) */}
-          {thinking && (msgs.length === 0 || msgs[msgs.length - 1]!.kind !== 'ai') && (
+          {/* 思考过程:默认折叠可点开(cherry-studio 风格);无 AI/结束气泡时置于消息流底部(用户回答之后) */}
+          {thinking && (msgs.length === 0 || (msgs[msgs.length - 1]!.kind !== 'ai' && msgs[msgs.length - 1]!.kind !== 'finish')) && (
             <ThinkingBlock content={thinking} streaming={!thinkingDone} />
           )}
           {busy && !thinking && !lastIsEmptyAi && msgs[msgs.length - 1]?.kind !== 'ai' && (

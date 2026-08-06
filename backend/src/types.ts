@@ -40,6 +40,7 @@ export const agentDecisionSchema = z.object({
   action: z.enum(['followup', 'guide', 'new_question', 'finish']),
   guidance: guidanceSchema.nullable().optional(), // action == "guide" 时必填
   next_question: z.string().nullable().optional(), // followup/new_question 时必填
+  closing_message: z.string().nullable().optional(), // action == "finish" 时:面向用户的收尾语(1-2 句);其余为 null
   directions: z.array(z.string()), // 更新后的考察方向(动态增删)
   difficulty_delta: z.union([z.literal(-1), z.literal(0), z.literal(1)]).default(0), // 难度档位(4.1.11)
   used_context: z.boolean().default(false), // 本轮是否实际引用背景知识/参考资料(4.4 观测)
@@ -90,6 +91,7 @@ export const interviewStateSchema = z.object({
   rounds: z.array(roundSchema),
   tags: z.array(evalTagSchema), // 评估标签累积处,复盘消费
   status: z.enum(['in_progress', 'finished']).default('in_progress'),
+  finish_message: z.string().optional(), // 面试官收尾语(agent 主动结束时落库,前端渲染结束气泡;刷新可回看)
 });
 export type InterviewState = z.infer<typeof interviewStateSchema>;
 
