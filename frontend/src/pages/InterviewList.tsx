@@ -59,9 +59,11 @@ export default function InterviewList() {
     api<ResumeListItem[]>('/resumes').then(setResumes).catch(() => {})
   }, [load])
 
-  // ?new=1 → 打开创建弹窗(不重定向)
+  // ?new=1 → 打开创建弹窗(不重定向)。
+  // 同时钉死 didRedirectRef:入口直达已被「新建流程」让位,创建成功/取消后都不再抢跳。
   useEffect(() => {
     if (params.get('new') === '1') {
+      didRedirectRef.current = true
       setOpen(true)
       setParams({}, { replace: true })
     }
@@ -80,6 +82,7 @@ export default function InterviewList() {
 
   async function create() {
     setCreating(true)
+    didRedirectRef.current = true // 新建流程接管跳转:入口直达从此失效(防 setOpen(false) 后抢跳到最近会话)
     try {
       const d = await api<{ id: string; state: InterviewState }>('/interviews', {
         method: 'POST',
