@@ -88,6 +88,15 @@ export class RedisService {
     }
   }
 
+  // 读取整个 hash(用量统计查询)
+  async hgetall(key: string): Promise<Record<string, string>> {
+    try {
+      return await this.client.hgetall(key);
+    } catch {
+      return {};
+    }
+  }
+
   // 分布式锁(4.7 并发 merge 用)
   async lock(key: string, ttlSec = 5): Promise<boolean> {
     try {
