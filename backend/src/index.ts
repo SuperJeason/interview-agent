@@ -48,8 +48,10 @@ async function main(): Promise<void> {
   // 异步复盘队列(4.5 队列化):worker 随进程常驻;SIGTERM/SIGINT 优雅关闭
   let debriefQueue: DebriefQueueService | null = null;
   let initQueue: InterviewInitQueueService | null = null;
+  let memory: MemoryService | null = null;
   if (llm) {
-    debriefQueue = new DebriefQueueService(cfg, llm, redis);
+    memory = new MemoryService(llm, redis);
+    debriefQueue = new DebriefQueueService(cfg, llm, redis, memory);
     console.log('[debrief] 异步复盘队列就绪(BullMQ worker 常驻)');
   }
 
@@ -76,7 +78,7 @@ async function main(): Promise<void> {
     app.route('/api/resumes', createResumesRouter(cfg, llm, auth));
     app.route('/api/knowledge', createKnowledgeRouter(cfg, auth));
     app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, debriefQueue!, initQueue));
-    app.route('/api/me', createMemoryRouter(new MemoryService(llm, redis), auth, redis));
+    app.route('/api/me', createMemoryRouter(memory!, auth, redis));
     console.log('[routes] /api/resumes + /api/knowledge + /api/interviews + /api/me(memory) 已挂载(需登录)');
   } else {
     console.warn('[routes] 未配置 LLM provider,业务路由跳过(配置 .env 后重启即可)');

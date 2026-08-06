@@ -15,6 +15,7 @@ import type { LLMService } from './llm.js';
 import { Debrief, type DebriefProgress } from './debrief.js';
 import { interviewStateSchema, type ReportJson } from '../types.js';
 import type { RedisService } from './redis.js';
+import type { MemoryService } from './memory.js';
 
 export type DebriefStatus = 'none' | 'queued' | 'running' | 'done' | 'failed';
 
@@ -46,6 +47,7 @@ export class DebriefQueueService {
     private cfg: AppConfig,
     private llm: LLMService,
     private redis: RedisService,
+    private memory?: MemoryService, // 报告生成后合并进长期记忆(4.7;失败不阻塞)
   ) {
     this.debrief = new Debrief(cfg, llm);
     // BullMQ 要求阻塞连接 maxRetriesPerRequest=null;Queue 与 Worker 各用独立连接(官方推荐)
@@ -200,6 +202,14 @@ export class DebriefQueueService {
       // 幂等覆盖(重复复盘/reopen 后再次 finish)
       await getDb().delete(reports).where(eq(reports.interviewId, interviewId));
       await getDb().insert(reports).values({ interviewId, reportJson: report });
+      // 合并进长期记忆画像(4.7):短板/维度/亮点/已覆盖主题;失败不阻塞报告落库
+      if (this.memory) {
+        try {
+          await this.memory.mergeDebrief(userId, report, { interviewId });
+        } catch (e) {
+          console.warn(`[debrief] 画像合并失败(跳过): ${e instanceof Error ? e.message : e}`);
+        }
+      }
       await this.redis.del(PROGRESS_KEY(interviewId));
       await getDb()
         .update(interviews)

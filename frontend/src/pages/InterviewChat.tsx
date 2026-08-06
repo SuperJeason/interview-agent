@@ -1,5 +1,5 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft, AlertTriangle, Send, SkipForward, Square, FileText, MessageSquare, Bot, Lightbulb,
   BookOpen, ChevronDown, CheckCircle2, Sparkles, Target, TrendingUp, Loader2, ClipboardCheck,
@@ -74,6 +74,7 @@ function MsgActionButton({ onClick, title, children }: { onClick: () => void; ti
 export default function InterviewChat({ showReport: initialShowReport }: { showReport?: boolean }) {
   const { id } = useParams()
   const nav = useNavigate()
+  const [params] = useSearchParams()
   const [state, setState] = useState<InterviewState | null>(null)
   const [msgs, setMsgs] = useState<Msg[]>([])
   const [input, setInput] = useState('')
@@ -86,6 +87,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null) // 复制成功反馈
   const [thinking, setThinking] = useState('') // 面试官思考过程(流式展示,避免空等)
   const [thinkingDone, setThinkingDone] = useState(false) // 思考阶段是否结束(首个 question_delta/guidance 到达即结束)
+  const [highlightRound, setHighlightRound] = useState<number | null>(null) // 记忆页短板跳转定位的高亮轮
   const abortRef = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const msgsRef = useRef<Msg[]>([]) // msgs 镜像:SSE 回调同步读消息数(建气泡不依赖 setState 异步)
@@ -183,6 +185,22 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
   }, [msgs, thinking])
+
+  // 记忆页短板跳转:?round=N → 消息就绪后定位到对应轮并短暂高亮(仅首次)
+  const locatedRoundRef = useRef<number | null>(null)
+  useEffect(() => {
+    const raw = params.get('round')
+    if (raw === null || showReport) return
+    const ri = Number(raw)
+    if (!Number.isFinite(ri) || locatedRoundRef.current === ri) return
+    const el = document.getElementById(`round-${ri}`)
+    if (!el) return
+    locatedRoundRef.current = ri
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    setHighlightRound(ri)
+    const t = window.setTimeout(() => setHighlightRound(null), 2600)
+    return () => window.clearTimeout(t)
+  }, [params, msgs, showReport])
 
   // msgsRef 镜像:与 msgs 保持同步(重建/追加都经由此处)
   useEffect(() => {
@@ -457,7 +475,13 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
                 ) : (
                   // AI:无气泡纯文本(open-webui 风格),消息下方操作栏(复制 / 从这道题重新开始)
                   // 流式期间纯文本打字机(光标/性能),流结束自动切 Markdown 渲染
-                  <div className="group flex flex-col gap-1.5">
+                  <div
+                    id={m.round !== undefined ? `round-${m.round}` : undefined}
+                    className={cn(
+                      'group flex flex-col gap-1.5 rounded-lg transition-shadow duration-300',
+                      highlightRound === m.round && 'ring-2 ring-primary/25',
+                    )}
+                  >
                     {busy && i === msgs.length - 1 ? (
                       <p className="whitespace-pre-wrap text-[15px] leading-7 text-foreground">
                         {m.text}

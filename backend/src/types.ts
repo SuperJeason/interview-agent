@@ -254,6 +254,9 @@ export const profileJsonSchema = z.object({
         count: z.number(),
         last_seen: z.string(),
         evidence: z.string(),
+        // 来源引用(可跳转对话页定位到相关轮次;旧数据/手动添加为 null)
+        interview_id: z.string().nullable().optional(),
+        round_index: z.number().int().min(0).nullable().optional(),
       }),
     )
     .max(15)

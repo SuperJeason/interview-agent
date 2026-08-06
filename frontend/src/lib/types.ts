@@ -156,11 +156,21 @@ export interface InterviewTree {
 }
 
 // 长期记忆画像(4.7)
+export interface WeakSpot {
+  topic: string
+  count: number
+  last_seen: string
+  evidence: string
+  // 来源引用(跳转对话定位用;旧数据/手动添加为 null)
+  interview_id?: string | null
+  round_index?: number | null
+}
+
 export interface ProfileJson {
   goal: { role: string; level: string }
   preferences: { persona: string; language: string }
   dimensions: Record<string, { recent: number[]; trend: string; latest: number }>
-  weak_spots: Array<{ topic: string; count: number; last_seen: string; evidence: string }>
+  weak_spots: WeakSpot[]
   resolved_spots: Array<{ topic: string; count: number; last_seen: string }>
   strengths: string[]
   covered_topics: string[]

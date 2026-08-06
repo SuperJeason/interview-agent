@@ -83,7 +83,7 @@ export class MemoryService {
 
   // ---------- 合并(4.7 ①:每场 debrief 后,规则级确定性,纯函数) ----------
 
-  merge(report: ReportJson, existing: ProfileJson, now = new Date().toISOString()): ProfileJson {
+  merge(report: ReportJson, existing: ProfileJson, source?: { interviewId: string }, now = new Date().toISOString()): ProfileJson {
     const p: ProfileJson = JSON.parse(JSON.stringify(existing)) as ProfileJson;
     p.last_interview_at = now;
     if (report.dimensions?.length) {
@@ -97,7 +97,7 @@ export class MemoryService {
         p.dimensions[d.name] = cur;
       }
     }
-    // 短板 upsert + 未暴露衰减
+    // 短板 upsert + 未暴露衰减;记录来源面试/轮次(跳转对话用)
     const exposed = new Set<string>();
     for (const issue of report.issues ?? []) {
       const topic = issue.topic?.slice(0, 40);
@@ -108,8 +108,19 @@ export class MemoryService {
         hit.count += 1;
         hit.last_seen = now;
         hit.evidence = issue.evidence?.slice(0, 200) ?? hit.evidence;
+        if (source) {
+          hit.interview_id = source.interviewId;
+          hit.round_index = roundIndexFromEvidence(issue.evidence);
+        }
       } else {
-        p.weak_spots.push({ topic, count: 1, last_seen: now, evidence: issue.evidence?.slice(0, 200) ?? '' });
+        p.weak_spots.push({
+          topic,
+          count: 1,
+          last_seen: now,
+          evidence: issue.evidence?.slice(0, 200) ?? '',
+          interview_id: source?.interviewId ?? null,
+          round_index: source ? roundIndexFromEvidence(issue.evidence) : null,
+        });
       }
     }
     for (const w of p.weak_spots) {
@@ -141,12 +152,12 @@ export class MemoryService {
 
 
   /** 写库(Redis 锁串行化并发 merge,防多分支同时 finish 互相覆盖) */
-  async mergeDebrief(userId: string, report: ReportJson): Promise<void> {
+  async mergeDebrief(userId: string, report: ReportJson, source?: { interviewId: string }): Promise<void> {
     const lockKey = `profile:${userId}:lock`;
     const locked = await this.redis.lock(lockKey, PROFILE_LOCK_TTL).catch(() => true);
     try {
       const existing = await this.getProfile(userId);
-      const merged = this.merge(report, existing);
+      const merged = this.merge(report, existing, source);
       await this.upsertProfile(userId, merged);
     } finally {
       if (locked) await this.redis.unlock(lockKey).catch(() => {});
@@ -287,6 +298,14 @@ function fuzzyMatch(a: string, b: string): boolean {
   const nb = b.replace(/[^\p{L}\p{N}]/gu, '');
   if (!na || !nb) return false;
   return na.includes(nb.slice(0, 6)) || nb.includes(na.slice(0, 6));
+}
+
+// 从 evidence 文本解析轮次索引(0-based),如「第3题未提及AOF」→ 2;解析失败返回 null
+function roundIndexFromEvidence(evidence?: string): number | null {
+  const m = (evidence ?? '').match(/第\s*(\d+)\s*题/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 1 ? n - 1 : null;
 }
 
 function partition<T>(arr: T[], pred: (t: T) => boolean): [T[], T[]] {

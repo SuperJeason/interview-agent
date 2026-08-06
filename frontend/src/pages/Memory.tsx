@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   Brain, Target, AlertTriangle, CheckCircle2, Sparkles, BookOpen, RotateCcw,
-  Plus, Trash2, Undo2, Loader2, Archive, ShieldCheck,
+  Plus, Trash2, Undo2, Loader2, Archive, ShieldCheck, MessagesSquare,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -29,6 +30,7 @@ const EMPTY: ProfileJson = {
 }
 
 export default function Memory() {
+  const nav = useNavigate()
   const [profile, setProfile] = useState<ProfileJson | null>(null)
   const [snapshots, setSnapshots] = useState<MemorySnapshot[]>([])
   const [snapName, setSnapName] = useState('')
@@ -205,6 +207,17 @@ export default function Memory() {
                           <p className="tnum mt-0.5 text-[11px] text-muted-foreground">近期 {w.count} 次 · {w.last_seen.slice(0, 10)}</p>
                           {w.evidence && <p className="mt-1 truncate text-[11px] text-muted-foreground/70">{w.evidence}</p>}
                         </div>
+                        {w.interview_id && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            className="shrink-0 text-muted-foreground hover:text-primary"
+                            onClick={() => nav(`/interviews/${w.interview_id}${w.round_index != null ? `?round=${w.round_index}` : ''}`)}
+                            title="查看产生该短板的对话"
+                          >
+                            <MessagesSquare className="size-3.5" /> 对话
+                          </Button>
+                        )}
                         <Button size="xs" variant="ghost" className="shrink-0 text-muted-foreground hover:text-primary" onClick={() => resolveSpot(w.topic)} disabled={busy} title="标记已解决">
                           <CheckCircle2 className="size-3.5" /> 解决
                         </Button>

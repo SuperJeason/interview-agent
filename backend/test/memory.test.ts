@@ -64,8 +64,19 @@ describe('MemoryService.merge(4.7 ①:规则级确定性)', () => {
   });
 
   it('last_interview_at 更新', () => {
-    const merged = svc().merge(sampleReport, emptyProfile(), '2026-08-05T00:00:00Z');
+    const merged = svc().merge(sampleReport, emptyProfile(), undefined, '2026-08-05T00:00:00Z');
     expect(merged.last_interview_at).toBe('2026-08-05T00:00:00Z');
+  });
+
+  it('短板记录来源面试/轮次(evidence 解析第N题),可跳转对话', () => {
+    const merged = svc().merge(sampleReport, emptyProfile(), { interviewId: 'iv-1' });
+    const redis = merged.weak_spots.find((w) => w.topic.includes('Redis'));
+    expect(redis?.interview_id).toBe('iv-1');
+    // sampleReport issues evidence 含「第1题」→ round_index 0(0-based)
+    expect(redis?.round_index).toBe(0);
+    // 无 source 时不写入来源(null)
+    const noSource = svc().merge(sampleReport, emptyProfile());
+    expect(noSource.weak_spots[0]?.interview_id).toBeNull();
   });
 });
 
