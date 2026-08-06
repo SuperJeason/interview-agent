@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
-import { BookOpen, FileText, FileUp, RefreshCw, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
+import { BookOpen, Eye, FileText, FileUp, RefreshCw, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { api, apiForm, ApiError } from '@/lib/api'
-import type { KnowledgeDoc, KnowledgeSearchHit, KnowledgeSourceType } from '@/lib/types'
+import type { KnowledgeDoc, KnowledgeDocDetail, KnowledgeSearchHit, KnowledgeSourceType } from '@/lib/types'
 import PageHeader from '@/components/app/PageHeader'
 import ConfirmDialog from '@/components/app/ConfirmDialog'
 import EmptyState from '@/components/app/EmptyState'
@@ -37,10 +38,14 @@ export default function Knowledge() {
   const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
 
-  // ---- 删除 / 重嵌入 ----
+  // ---- 删除 / 重嵌入 -------
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeDoc | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [reembedId, setReembedId] = useState<string | null>(null)
+
+  // ---- 查看原文 / 分块 ----
+  const [viewDoc, setViewDoc] = useState<KnowledgeDocDetail | null>(null)
+  const [loadingDetail, setLoadingDetail] = useState(false)
 
   // ---- 检索测试 ----
   const [query, setQuery] = useState('')
@@ -113,6 +118,19 @@ export default function Knowledge() {
       toast.error(errMsg(e, '删除失败'))
     } finally {
       setDeleting(false)
+    }
+  }
+
+  async function viewDetail(d: KnowledgeDoc) {
+    setLoadingDetail(true)
+    setViewDoc({ ...d, rawText: '', chunks: [] })
+    try {
+      setViewDoc(await api<KnowledgeDocDetail>(`/knowledge/${d.id}`))
+    } catch (e) {
+      toast.error(errMsg(e, '加载详情失败'))
+      setViewDoc(null)
+    } finally {
+      setLoadingDetail(false)
     }
   }
 
@@ -312,6 +330,15 @@ export default function Knowledge() {
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title="查看原文"
+                          onClick={() => viewDetail(d)}
+                          className="size-8 rounded-lg text-muted-foreground hover:text-primary"
+                        >
+                          <Eye className="size-3.5" />
+                        </Button>
                         {st.pending && (
                           <Button
                             variant="ghost"
@@ -415,6 +442,74 @@ export default function Knowledge() {
         loading={deleting}
         onConfirm={confirmDelete}
       />
+
+      {/* 原文 / 分块查看弹窗 */}
+      <Dialog open={viewDoc !== null} onOpenChange={(o) => !o && setViewDoc(null)}>
+        <DialogContent className="flex max-h-[85vh] flex-col rounded-xl sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex flex-wrap items-center gap-2 pr-6 text-[15px] font-semibold tracking-tight">
+              <span className="min-w-0 flex-1 truncate">{viewDoc?.title}</span>
+              {viewDoc && (
+                <>
+                  <Badge variant="outline" className="text-[10px]">{typeLabel(viewDoc.sourceType)}</Badge>
+                  <span className="tnum text-[11px] font-normal text-muted-foreground">
+                    {viewDoc.chunkCount} 块 · {new Date(viewDoc.createdAt).toLocaleString()}
+                  </span>
+                </>
+              )}
+            </DialogTitle>
+          </DialogHeader>
+
+          <Tabs defaultValue="raw" className="mt-1 flex min-h-0 flex-1 flex-col">
+            <TabsList className="w-fit rounded-lg">
+              <TabsTrigger value="raw" className="rounded-md">原文</TabsTrigger>
+              <TabsTrigger value="chunks" className="rounded-md">分块 ({viewDoc?.chunkCount ?? 0})</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="raw" className="mt-3 min-h-0 flex-1">
+              {loadingDetail ? (
+                <div className="flex h-40 items-center justify-center text-[12px] text-muted-foreground">加载中…</div>
+              ) : (
+                <ScrollArea className="h-full max-h-[55vh] rounded-xl border border-border/80 bg-background/50 p-4">
+                  <pre className="whitespace-pre-wrap break-words font-mono text-[12.5px] leading-relaxed">
+                    {viewDoc?.rawText}
+                  </pre>
+                </ScrollArea>
+              )}
+            </TabsContent>
+
+            <TabsContent value="chunks" className="mt-3 min-h-0 flex-1">
+              {loadingDetail ? (
+                <div className="flex h-40 items-center justify-center text-[12px] text-muted-foreground">加载中…</div>
+              ) : (
+                <ScrollArea className="h-full max-h-[55vh]">
+                  <div className="flex flex-col gap-2">
+                    {viewDoc?.chunks.map((ch) => (
+                      <div key={ch.chunkIndex} className="rounded-xl border border-border/80 bg-background/50 p-3.5">
+                        <div className="mb-1.5 flex items-center gap-2 text-[11px]">
+                          <Badge variant="secondary" className="text-[10px]">#{ch.chunkIndex}</Badge>
+                          <span className="tnum text-muted-foreground">{ch.text.length} 字</span>
+                          <span
+                            className={cn(
+                              'ml-auto font-medium',
+                              ch.embedded ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400',
+                            )}
+                          >
+                            {ch.embedded ? '已嵌入' : '未嵌入'}
+                          </span>
+                        </div>
+                        <p className="whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-foreground/90">
+                          {ch.text}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </ScrollArea>
+              )}
+            </TabsContent>
+          </Tabs>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

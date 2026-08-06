@@ -100,6 +100,28 @@ export function createKnowledgeRouter(cfg: AppConfig, auth: AuthService, embedQu
     return c.json({ ok: true });
   });
 
+  // 文档详情(原文 + 分块列表;不返回 embedding 向量,仅文本)
+  router.get('/:id', async (c) => {
+    const userId = c.get('userId');
+    const [doc] = await getDb()
+      .select({ id: knowledgeDocs.id, title: knowledgeDocs.title, sourceType: knowledgeDocs.sourceType, createdAt: knowledgeDocs.createdAt, rawText: knowledgeDocs.rawText })
+      .from(knowledgeDocs)
+      .where(and(eq(knowledgeDocs.id, c.req.param('id')), eq(knowledgeDocs.userId, userId)))
+      .limit(1);
+    if (!doc) return c.json({ error: '文档不存在' }, 404);
+    const chunks = await getDb()
+      .select({ chunkIndex: knowledgeChunks.chunkIndex, text: knowledgeChunks.text, embedded: sql<boolean>`${knowledgeChunks.embedding} IS NOT NULL` })
+      .from(knowledgeChunks)
+      .where(eq(knowledgeChunks.docId, doc.id))
+      .orderBy(knowledgeChunks.chunkIndex);
+    return c.json({
+      ...doc,
+      chunkCount: chunks.length,
+      embeddedCount: chunks.filter((c) => c.embedded).length,
+      chunks,
+    });
+  });
+
   // 重试嵌入(嵌入失败/中断的文档):有队列则入队后台补,无队列同步执行
   router.post('/:id/reembed', async (c) => {
     const userId = c.get('userId');

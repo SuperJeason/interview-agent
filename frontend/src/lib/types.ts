@@ -215,3 +215,14 @@ export interface KnowledgeSearchHit {
   distance: number
   text: string
 }
+
+export interface KnowledgeChunkDetail {
+  chunkIndex: number
+  text: string
+  embedded: boolean
+}
+
+export interface KnowledgeDocDetail extends KnowledgeDoc {
+  rawText: string
+  chunks: KnowledgeChunkDetail[]
+}
