@@ -75,7 +75,7 @@ async function main(): Promise<void> {
     console.log('[init] 会话初始化队列就绪(评分卡/背景检索后台补全)');
     app.route('/api/resumes', createResumesRouter(cfg, llm, auth));
     app.route('/api/knowledge', createKnowledgeRouter(cfg, auth));
-    app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, redis, debriefQueue!, initQueue));
+    app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, debriefQueue!, initQueue));
     app.route('/api/me', createMemoryRouter(new MemoryService(llm, redis), auth, redis));
     console.log('[routes] /api/resumes + /api/knowledge + /api/interviews + /api/me(memory) 已挂载(需登录)');
   } else {

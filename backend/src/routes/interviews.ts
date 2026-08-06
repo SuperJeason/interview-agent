@@ -1,5 +1,4 @@
 // 面试路由(设计 7 节):创建 / answer(SSE 流式出题)/ skip / finish / 复盘报告 / 报告追问 / 列表
-// 并发闸(4.1.2/4.6):active_interviews:{userId} ≤ 3
 // 状态乐观锁(4.6):stateJson 每轮原子更新 + version,重复提交 409
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
@@ -10,7 +9,6 @@ import { interviews, resumes, reports } from '../db/schema.js';
 import type { AppConfig } from '../config.js';
 import type { LLMService } from '../services/llm.js';
 import type { KnowledgeBase } from '../services/knowledge.js';
-import type { RedisService } from '../services/redis.js';
 import { ReplanningInterviewer, type QuestionCounters, type StepEvent } from '../services/interview-agent.js';
 import type { DebriefQueueService } from '../services/debrief-queue.js';
 import type { InterviewInitQueueService } from '../services/init-queue.js';
@@ -41,7 +39,6 @@ export function createInterviewsRouter(
   llm: LLMService,
   kb: KnowledgeBase,
   auth: AuthService,
-  redis: RedisService,
   debriefQueue: DebriefQueueService,
   initQueue: InterviewInitQueueService,
 ): Hono<AppEnv> {
@@ -49,77 +46,65 @@ export function createInterviewsRouter(
   router.use('*', authMiddleware(auth));
   const interviewer = new ReplanningInterviewer(cfg, llm, kb);
 
-  // 创建会话(4.1.2):并发闸检查 → init(rubric/背景知识)→ 首题 → 落库
+  // 创建会话(4.1.2):init(占位 rubric/背景)→ 首题 → 落库 → 后台补全
   router.post('/', async (c) => {
     const userId = c.get('userId');
     const body = createSchema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: `参数无效: ${body.error.issues[0]?.message}` }, 400);
 
-    // 并发闸(4.6):进行中面试数 ≤ 3
-    const active = await redis.incr(`active_interviews:${userId}`, 86400);
-    if (active > cfg.MAX_ACTIVE_INTERVIEWS) {
-      await redis.decr(`active_interviews:${userId}`);
-      return c.json({ error: `进行中的面试已达上限(${cfg.MAX_ACTIVE_INTERVIEWS})场,请先结束或删除` }, 409);
-    }
-
-    try {
-      // 简历(用于追问素材 + carry_review 注入)
-      let resumeStructured: unknown = null;
-      let reviewPriorities: string[] = [];
-      if (body.data.resume_id) {
-        const [resume] = await getDb()
-          .select()
-          .from(resumes)
-          .where(and(eq(resumes.id, body.data.resume_id), eq(resumes.userId, userId)))
-          .limit(1);
-        if (resume) {
-          resumeStructured = resume.structuredJson;
-          if (body.data.carry_review && resume.reviewJson) {
-            const pri = (resume.reviewJson as any)?.priorities;
-            if (Array.isArray(pri)) reviewPriorities = pri;
-          }
+    // 简历(用于追问素材 + carry_review 注入)
+    let resumeStructured: unknown = null;
+    let reviewPriorities: string[] = [];
+    if (body.data.resume_id) {
+      const [resume] = await getDb()
+        .select()
+        .from(resumes)
+        .where(and(eq(resumes.id, body.data.resume_id), eq(resumes.userId, userId)))
+        .limit(1);
+      if (resume) {
+        resumeStructured = resume.structuredJson;
+        if (body.data.carry_review && resume.reviewJson) {
+          const pri = (resume.reviewJson as any)?.priorities;
+          if (Array.isArray(pri)) reviewPriorities = pri;
         }
       }
-
-      // 同步占位初始化(秒回):rubric=岗位默认卡,directions 本地算好,背景空。
-      // 定制评分卡 + 背景检索由 init 队列后台补全,首次作答前通常已就绪。
-      const { state, background } = interviewer.init({
-        userId,
-        resumeId: body.data.resume_id,
-        resumeStructured,
-        reviewPriorities,
-        role: body.data.role,
-        level: body.data.level,
-        jd: body.data.jd,
-        company: body.data.company,
-        persona: body.data.persona,
-        carryReview: body.data.carry_review,
-      });
-
-      // 首题:固定开场(4.1.2),同时占位 rounds[0]
-      const firstQuestion = '先介绍下你自己,重点讲一个最有代表性的项目。';
-      state.rounds.push({ question: firstQuestion, answer: '', eval: null, used_context: false });
-
-      const configJson = { ...body.data, background };
-      const [row] = await getDb()
-        .insert(interviews)
-        .values({
-          userId,
-          resumeId: body.data.resume_id ?? null,
-          configJson,
-          stateJson: state,
-          status: 'in_progress',
-          version: 1,
-        })
-        .returning({ id: interviews.id, version: interviews.version });
-      if (!row) throw new Error('面试创建失败');
-      // 后台补全(评分卡定制 + 背景检索);失败不阻塞,默认卡即合法状态
-      await initQueue.enqueue(row.id, userId);
-      return c.json({ id: row.id, first_question: firstQuestion, state, background_used: false }, 201);
-    } catch (e) {
-      await redis.decr(`active_interviews:${userId}`);
-      throw e;
     }
+
+    // 同步占位初始化(秒回):rubric=岗位默认卡,directions 本地算好,背景空。
+    // 定制评分卡 + 背景检索由 init 队列后台补全,首次作答前通常已就绪。
+    const { state, background } = interviewer.init({
+      userId,
+      resumeId: body.data.resume_id,
+      resumeStructured,
+      reviewPriorities,
+      role: body.data.role,
+      level: body.data.level,
+      jd: body.data.jd,
+      company: body.data.company,
+      persona: body.data.persona,
+      carryReview: body.data.carry_review,
+    });
+
+    // 首题:固定开场(4.1.2),同时占位 rounds[0]
+    const firstQuestion = '先介绍下你自己,重点讲一个最有代表性的项目。';
+    state.rounds.push({ question: firstQuestion, answer: '', eval: null, used_context: false });
+
+    const configJson = { ...body.data, background };
+    const [row] = await getDb()
+      .insert(interviews)
+      .values({
+        userId,
+        resumeId: body.data.resume_id ?? null,
+        configJson,
+        stateJson: state,
+        status: 'in_progress',
+        version: 1,
+      })
+      .returning({ id: interviews.id, version: interviews.version });
+    if (!row) throw new Error('面试创建失败');
+    // 后台补全(评分卡定制 + 背景检索);失败不阻塞,默认卡即合法状态
+    await initQueue.enqueue(row.id, userId);
+    return c.json({ id: row.id, first_question: firstQuestion, state, background_used: false }, 201);
   });
 
   // 列表(树形字段预留,M3 补分支/回溯)
@@ -164,16 +149,21 @@ export function createInterviewsRouter(
 
     const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
     if (!row) return c.json({ error: '面试不存在' }, 404);
-    const state = interviewStateSchema.parse(row.stateJson);
+
+    // 创建秒回后首次作答可能撞上后台评分卡补全:最多等 8s 后重读 state(拿到定制卡)
+    await initQueue.waitReady(id, 8000);
+    const [fresh] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!fresh) return c.json({ error: '面试不存在' }, 404);
+    const state = interviewStateSchema.parse(fresh.stateJson);
     if (state.status === 'finished') return c.json({ error: '面试已结束' }, 409);
 
     // 简历结构化(追问素材)
     let resumeStructured: unknown = null;
-    if (row.resumeId) {
-      const [resume] = await getDb().select().from(resumes).where(eq(resumes.id, row.resumeId)).limit(1);
+    if (fresh.resumeId) {
+      const [resume] = await getDb().select().from(resumes).where(eq(resumes.id, fresh.resumeId)).limit(1);
       resumeStructured = resume?.structuredJson ?? null;
     }
-    const config = row.configJson as { background?: string };
+    const config = fresh.configJson as { background?: string };
 
     // 本题计数(4.1.5:题根计数来自 state.question_counts)
     const counters = buildCounters(state, cfg);
@@ -224,9 +214,6 @@ export function createInterviewsRouter(
         await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: '状态已变更,请刷新(409)' }) });
         return;
       }
-      if (finished) {
-        await redis.decr(`active_interviews:${userId}`);
-      }
       await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished, version: row.version + 1 }) });
 
       // finish 后异步复盘(4.5 队列化):入队即返回,worker 后台跑,前端轮询状态
@@ -244,10 +231,15 @@ export function createInterviewsRouter(
     const id = c.req.param('id');
     const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
     if (!row) return c.json({ error: '面试不存在' }, 404);
-    const state = interviewStateSchema.parse(row.stateJson);
+
+    // 同上:等后台评分卡补全后重读,保证 skip 后 decide 用定制卡出题
+    await initQueue.waitReady(id, 8000);
+    const [fresh] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!fresh) return c.json({ error: '面试不存在' }, 404);
+    const state = interviewStateSchema.parse(fresh.stateJson);
     if (state.status === 'finished') return c.json({ error: '面试已结束' }, 409);
 
-    const config = row.configJson as { background?: string };
+    const config = fresh.configJson as { background?: string };
     const counters = buildCounters(state, cfg);
 
     return streamSSE(c, async (stream) => {
@@ -284,9 +276,6 @@ export function createInterviewsRouter(
         await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: '状态已变更,请刷新(409)' }) });
         return;
       }
-      if (finalState.status === 'finished') {
-        await redis.decr(`active_interviews:${userId}`);
-      }
       await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished: finalState.status === 'finished', version: row.version + 1 }) });
       if (finalState.status === 'finished') {
         await debriefQueue.enqueue(id, userId);
@@ -302,13 +291,17 @@ export function createInterviewsRouter(
     const id = c.req.param('id');
     const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
     if (!row) return c.json({ error: '面试不存在' }, 404);
-    const state = interviewStateSchema.parse(row.stateJson);
+
+    // 同上:等评分卡就绪再结束,保证复盘报告按定制卡出维度
+    await initQueue.waitReady(id, 8000);
+    const [fresh] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!fresh) return c.json({ error: '面试不存在' }, 404);
+    const state = interviewStateSchema.parse(fresh.stateJson);
     if (state.status === 'finished') return c.json({ error: '面试已结束' }, 409);
 
     state.status = 'finished';
     const updated = await updateWithVersion(interviews, id, { stateJson: state, status: 'finished', finishedAt: new Date() }, row.version);
     if (!updated) return c.json({ error: '状态已变更,请刷新' }, 409);
-    await redis.decr(`active_interviews:${userId}`);
     await debriefQueue.enqueue(id, userId);
 
     return streamSSE(c, async (stream) => {
@@ -358,19 +351,9 @@ export function createInterviewsRouter(
     const state = interviewStateSchema.parse(row.stateJson);
     if (state.status !== 'finished') return c.json({ error: '面试进行中,无需恢复' }, 409);
 
-    // 并发闸:恢复后计入进行中面试数
-    const active = await redis.incr(`active_interviews:${userId}`, 86400);
-    if (active > cfg.MAX_ACTIVE_INTERVIEWS) {
-      await redis.decr(`active_interviews:${userId}`);
-      return c.json({ error: `进行中的面试已达上限(${cfg.MAX_ACTIVE_INTERVIEWS})场,请先结束其他面试` }, 409);
-    }
-
     state.status = 'in_progress';
     const updated = await updateWithVersion(interviews, id, { stateJson: state, status: 'in_progress', finishedAt: null }, row.version);
-    if (!updated) {
-      await redis.decr(`active_interviews:${userId}`);
-      return c.json({ error: '状态已变更,请刷新' }, 409);
-    }
+    if (!updated) return c.json({ error: '状态已变更,请刷新' }, 409);
     return c.json({ ok: true, status: 'in_progress' });
   });
 
@@ -391,50 +374,38 @@ export function createInterviewsRouter(
       return c.json({ error: 'fromRound 超出对话范围' }, 400);
     }
 
-    // 并发闸:新会话同样占一个进行中名额
-    const active = await redis.incr(`active_interviews:${userId}`, 86400);
-    if (active > cfg.MAX_ACTIVE_INTERVIEWS) {
-      await redis.decr(`active_interviews:${userId}`);
-      return c.json({ error: `进行中的面试已达上限(${cfg.MAX_ACTIVE_INTERVIEWS})场,请先结束其他面试` }, 409);
+    // 分支状态:截断到 fromRound+1 轮(保留此前全部对话);若该轮是已完成题,
+    // 则作为新会话的当前题(question 保留,answer 清空重新作答)
+    const branchState: InterviewState = JSON.parse(JSON.stringify(state));
+    branchState.rounds = state.rounds.slice(0, body.data.fromRound + 1);
+    const last = branchState.rounds[branchState.rounds.length - 1];
+    if (last && last.answer) {
+      last.answer = '';
+      last.eval = null;
     }
+    // 计数与标签按截断后的轮数对齐(避免复盘消费到分支点之后的数据)
+    branchState.question_counts = branchState.question_counts.slice(0, Math.max(1, branchState.rounds.length));
+    if (branchState.question_counts.length === 0) branchState.question_counts = [{ followups: 0, guides: 0 }];
+    branchState.tags = branchState.tags.filter((t) => t.round_index < branchState.rounds.length);
+    branchState.status = 'in_progress';
 
-    try {
-      // 分支状态:截断到 fromRound+1 轮(保留此前全部对话);若该轮是已完成题,
-      // 则作为新会话的当前题(question 保留,answer 清空重新作答)
-      const branchState: InterviewState = JSON.parse(JSON.stringify(state));
-      branchState.rounds = state.rounds.slice(0, body.data.fromRound + 1);
-      const last = branchState.rounds[branchState.rounds.length - 1];
-      if (last && last.answer) {
-        last.answer = '';
-        last.eval = null;
-      }
-      // 计数与标签按截断后的轮数对齐(避免复盘消费到分支点之后的数据)
-      branchState.question_counts = branchState.question_counts.slice(0, Math.max(1, branchState.rounds.length));
-      if (branchState.question_counts.length === 0) branchState.question_counts = [{ followups: 0, guides: 0 }];
-      branchState.tags = branchState.tags.filter((t) => t.round_index < branchState.rounds.length);
-      branchState.status = 'in_progress';
-
-      const [newRow] = await getDb()
-        .insert(interviews)
-        .values({
-          userId,
-          resumeId: row.resumeId,
-          configJson: row.configJson,
-          stateJson: branchState,
-          status: 'in_progress',
-          version: 1,
-          parentId: row.id,
-          rootId: row.rootId ?? row.id,
-          branchPointRound: body.data.fromRound,
-          name: body.data.name ?? `第${body.data.fromRound + 1}题重新开始`,
-        })
-        .returning({ id: interviews.id });
-      if (!newRow) throw new Error('分支创建失败');
-      return c.json({ id: newRow.id }, 201);
-    } catch (e) {
-      await redis.decr(`active_interviews:${userId}`);
-      throw e;
-    }
+    const [newRow] = await getDb()
+      .insert(interviews)
+      .values({
+        userId,
+        resumeId: row.resumeId,
+        configJson: row.configJson,
+        stateJson: branchState,
+        status: 'in_progress',
+        version: 1,
+        parentId: row.id,
+        rootId: row.rootId ?? row.id,
+        branchPointRound: body.data.fromRound,
+        name: body.data.name ?? `第${body.data.fromRound + 1}题重新开始`,
+      })
+      .returning({ id: interviews.id });
+    if (!newRow) throw new Error('分支创建失败');
+    return c.json({ id: newRow.id }, 201);
   });
 
   // 复盘报告

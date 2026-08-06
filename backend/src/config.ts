@@ -29,7 +29,6 @@ export const envSchema = z.object({
   // 面试安全网(4.1.5)
   MAX_ROUNDS: z.coerce.number().int().default(12),
   MIN_AGENT_FINISH_ROUNDS: z.coerce.number().int().default(4),
-  MAX_ACTIVE_INTERVIEWS: z.coerce.number().int().default(3),
 });
 
 export type AppConfig = z.infer<typeof envSchema>;
