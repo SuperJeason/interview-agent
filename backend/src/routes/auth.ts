@@ -71,5 +71,27 @@ export function createAuthRouter(auth: AuthService, redis: RedisService): Hono<A
     return c.json(user);
   });
 
+  // 个人资料编辑(设置页):改用户名,规则与注册一致 + 唯一性校验
+  router.patch('/me', authMiddleware(auth), async (c) => {
+    const body = credentialsSchema.pick({ username: true }).safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: `参数无效: ${body.error.issues[0]?.message}` }, 400);
+
+    const userId = c.get('userId');
+    const [existing] = await getDb()
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.username, body.data.username))
+      .limit(1);
+    if (existing && existing.id !== userId) return c.json({ error: '用户名已存在' }, 409);
+
+    const [user] = await getDb()
+      .update(users)
+      .set({ username: body.data.username })
+      .where(eq(users.id, userId))
+      .returning({ id: users.id, username: users.username, createdAt: users.createdAt });
+    if (!user) return c.json({ error: '用户不存在' }, 404);
+    return c.json(user);
+  });
+
   return router;
 }

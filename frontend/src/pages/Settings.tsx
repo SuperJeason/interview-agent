@@ -1,11 +1,32 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Gauge, Activity, Database, Moon, Sun } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Activity, CalendarDays, Database, Info, LogOut, Moon, Palette, RefreshCw, SlidersHorizontal, Sun, UserCircle, Monitor } from 'lucide-react'
 import { useTheme } from 'next-themes'
-import { Badge } from '@/components/ui/badge'
-import { ScrollArea } from '@/components/ui/scroll-area'
-import { api, ApiError } from '@/lib/api'
+import { Card } from '@astryxdesign/core/Card'
+import { Divider } from '@astryxdesign/core/Divider'
+import { Heading } from '@astryxdesign/core/Heading'
+import { Icon } from '@astryxdesign/core/Icon'
+import { List, ListItem } from '@astryxdesign/core/List'
+import { MetadataList, MetadataListItem } from '@astryxdesign/core/MetadataList'
+import { ProgressBar } from '@astryxdesign/core/ProgressBar'
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
+import { Selector } from '@astryxdesign/core/Selector'
+import { HStack, VStack } from '@astryxdesign/core/Stack'
+import { Switch } from '@astryxdesign/core/Switch'
+import { Text } from '@astryxdesign/core/Text'
+import { TextInput } from '@astryxdesign/core/TextInput'
+import { Button } from '@astryxdesign/core/Button'
+import { IconButton } from '@astryxdesign/core/IconButton'
+import { StatusDot } from '@astryxdesign/core/StatusDot'
+import { api, ApiError, getRefreshToken, setToken } from '@/lib/api'
 import { toast } from 'sonner'
 import PageHeader from '@/components/app/PageHeader'
+import UserAvatar from '@/components/app/UserAvatar'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import {
+  ROLE_OPTIONS, DEFAULT_PREFS, loadPrefs, savePrefs, USERNAME_KEY,
+  type InterviewPrefs,
+} from '@/lib/prefs'
 
 interface Usage {
   month: string
@@ -16,18 +37,96 @@ interface Usage {
   kb_usage: { total_rounds: number; used_rounds: number; pct: number } | null
 }
 
+const USERNAME_RE = /^[a-zA-Z0-9_.-]{2,64}$/
+const APP_VERSION = '0.1.0' // 与 frontend/package.json 同步
+
+const THEME_HINTS: Record<string, string> = {
+  light: '界面将固定使用浅色外观。',
+  dark: '界面将固定使用深色外观。',
+  system: '界面将跟随操作系统的外观设置。',
+}
+
 export default function Settings() {
-  const [usage, setUsage] = useState<Usage | null>(null)
-  const { resolvedTheme, setTheme } = useTheme()
+  const nav = useNavigate()
+
+  // ---- 外观(浅色/深色/跟随系统) ----
+  const { theme, setTheme } = useTheme()
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
-  const dark = mounted ? resolvedTheme === 'dark' : true
+  const themeMode = mounted ? (theme ?? 'system') : 'system'
+
+  // ---- 个人资料 ----
+  const [user, setUser] = useState<{ id: string; username: string; createdAt: string } | null>(null)
+  const [usernameDraft, setUsernameDraft] = useState('')
+  const [usernameError, setUsernameError] = useState('')
+  const [savingUsername, setSavingUsername] = useState(false)
+
+  useEffect(() => {
+    api<{ id: string; username: string; createdAt: string }>('/auth/me')
+      .then((me) => {
+        setUser(me)
+        setUsernameDraft(me.username)
+        localStorage.setItem(USERNAME_KEY, me.username)
+      })
+      .catch(() => {
+        // 会话可能刚过期,回退到本地缓存的用户名
+        const cached = localStorage.getItem(USERNAME_KEY)
+        if (cached) setUsernameDraft(cached)
+      })
+  }, [])
+
+  const username = user?.username ?? localStorage.getItem(USERNAME_KEY) ?? '…'
+
+  async function saveUsername() {
+    const name = usernameDraft.trim()
+    if (!USERNAME_RE.test(name)) {
+      setUsernameError('2-64 位,仅限字母、数字、._-')
+      return
+    }
+    if (name === user?.username) return
+    setSavingUsername(true)
+    try {
+      const updated = await api<{ id: string; username: string; createdAt: string }>('/auth/me', {
+        method: 'PATCH',
+        body: { username: name },
+      })
+      setUser((u) => (u ? { ...u, username: updated.username } : u))
+      localStorage.setItem(USERNAME_KEY, updated.username)
+      toast.success('用户名已更新')
+    } catch (e) {
+      setUsernameError(e instanceof ApiError ? e.message : '保存失败,请重试')
+    } finally {
+      setSavingUsername(false)
+    }
+  }
+
+  // ---- 面试偏好(本地持久化,新建面试时预填) ----
+  const [prefs, setPrefs] = useState<InterviewPrefs>(loadPrefs)
+  function updatePrefs(patch: Partial<InterviewPrefs>) {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch }
+      savePrefs(next)
+      return next
+    })
+  }
+  function restoreDefaultPrefs() {
+    setPrefs({ ...DEFAULT_PREFS })
+    savePrefs({ ...DEFAULT_PREFS })
+    toast.success('已恢复默认偏好')
+  }
+
+  // ---- 用量统计(4.9) ----
+  const [usage, setUsage] = useState<Usage | null>(null)
+  const [usageLoading, setUsageLoading] = useState(true)
 
   const load = useCallback(async () => {
+    setUsageLoading(true)
     try {
       setUsage(await api<Usage>('/me/usage'))
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '加载用量失败')
+    } finally {
+      setUsageLoading(false)
     }
   }, [])
 
@@ -37,104 +136,288 @@ export default function Settings() {
 
   const providerTotal = usage ? Object.values(usage.providers).reduce((a, b) => a + b, 0) : 0
 
+  // ---- 服务状态(/healthz) ----
+  const [health, setHealth] = useState<'checking' | 'ok' | 'down'>('checking')
+  useEffect(() => {
+    fetch('/healthz')
+      .then((r) => setHealth(r.ok ? 'ok' : 'down'))
+      .catch(() => setHealth('down'))
+  }, [])
+
+  // ---- 退出登录(与 Layout 同流程:吊销 refresh token 后清本地会话) ----
+  const [loggingOut, setLoggingOut] = useState(false)
+  async function logout() {
+    if (loggingOut) return
+    setLoggingOut(true)
+    const rt = getRefreshToken()
+    try {
+      if (rt) await api('/auth/logout', { method: 'POST', body: { refreshToken: rt } })
+    } catch {
+      /* token 可能已失效,本地清理照常 */
+    }
+    setToken(null)
+    localStorage.removeItem(USERNAME_KEY)
+    nav('/login')
+  }
+
   return (
     <div className="flex h-full flex-col">
-      <PageHeader title="设置" desc="用量统计与外观偏好" />
+      <PageHeader title="设置" desc="个人资料、外观偏好与用量统计" />
 
       <ScrollArea className="flex-1">
-        <div className="mx-auto flex max-w-2xl flex-col gap-4 p-4 md:p-6">
-          {/* 外观 */}
-          <div className="paper-card p-5">
-            <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-              <Moon className="size-4 text-primary" />
-              外观
-            </h3>
-            <button
-              onClick={() => setTheme(dark ? 'light' : 'dark')}
-              className="flex w-full items-center justify-between rounded-xl border border-border/80 bg-background/50 px-4 py-3 transition-colors hover:border-primary/30"
-            >
-              <span className="flex items-center gap-2 text-[13px]">
-                {dark ? <Moon className="size-4" /> : <Sun className="size-4" />}
-                当前: {dark ? '深色模式' : '浅色模式'}(点击切换)
-              </span>
-              <Badge variant="outline" className="text-[10px]">默认深色</Badge>
-            </button>
-          </div>
+        <HStack hAlign="center" padding={4}>
+          <VStack gap={4} width="100%" maxWidth={640}>
+            {/* 个人资料 */}
+            <Card>
+              <VStack gap={3}>
+                <HStack gap={3}>
+                  <UserAvatar name={username} size="lg" />
+                  <VStack gap={0.5}>
+                    <Text size="lg" weight="semibold">{username}</Text>
+                    <Text type="supporting">管理你的账号信息</Text>
+                  </VStack>
+                </HStack>
 
-          {/* 用量面板(4.9) */}
-          <div className="paper-card p-5">
-            <h3 className="mb-4 flex items-center gap-2 text-sm font-semibold">
-              <Gauge className="size-4 text-primary" />
-              用量统计
-              {usage && <Badge variant="outline" className="tnum ml-auto text-[10px]">{usage.month}</Badge>}
-            </h3>
+                <Divider />
 
-            {!usage && (
-              <div className="flex flex-col gap-2">
-                <div className="h-4 w-32 animate-pulse rounded-full bg-muted" />
-                <div className="h-4 w-48 animate-pulse rounded-full bg-muted/60" />
-              </div>
-            )}
+                <HStack gap={2} vAlign="end">
+                  <TextInput
+                    label="用户名"
+                    value={usernameDraft}
+                    onChange={(v) => {
+                      setUsernameDraft(v)
+                      if (usernameError) setUsernameError('')
+                    }}
+                    width="100%"
+                    description="2-64 位字母、数字、._-,保存后立即生效"
+                    hasClear
+                    status={usernameError ? { type: 'error', message: usernameError } : undefined}
+                  />
+                  <Button
+                    label={savingUsername ? '保存中…' : '保存'}
+                    variant="primary"
+                    isLoading={savingUsername}
+                    onClick={saveUsername}
+                  />
+                </HStack>
 
-            {usage && (
-              <div className="grid grid-cols-3 gap-3">
-                <div className="rounded-xl border border-border/80 bg-background/50 p-3.5">
-                  <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <Activity className="size-3" /> 调用次数
-                  </span>
-                  <span className="tnum mt-1 block text-2xl font-semibold tracking-tight">{usage.calls}</span>
-                </div>
-                <div className="rounded-xl border border-border/80 bg-background/50 p-3.5">
-                  <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">输入 token</span>
-                  <span className="tnum mt-1 block text-2xl font-semibold tracking-tight">{usage.tokensIn.toLocaleString()}</span>
-                </div>
-                <div className="rounded-xl border border-border/80 bg-background/50 p-3.5">
-                  <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">输出 token</span>
-                  <span className="tnum mt-1 block text-2xl font-semibold tracking-tight">{usage.tokensOut.toLocaleString()}</span>
-                </div>
-              </div>
-            )}
+                <Divider />
 
-            {usage && providerTotal > 0 && (
-              <div className="mt-4">
-                <span className="text-[11px] font-medium text-muted-foreground">Provider 分布</span>
-                <div className="mt-2 flex flex-col gap-2">
-                  {Object.entries(usage.providers).map(([name, n]) => (
-                    <div key={name}>
-                      <div className="mb-1 flex items-baseline justify-between text-xs">
-                        <span className="font-medium">{name}</span>
-                        <span className="tnum text-muted-foreground">{n} 次 · {Math.round((n / providerTotal) * 100)}%</span>
-                      </div>
-                      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                        <div className="h-full rounded-full bg-primary" style={{ width: `${(n / providerTotal) * 100}%` }} />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+                <MetadataList columns="multi">
+                  <MetadataListItem label="用户 ID" icon={<Icon icon={UserCircle} size="xsm" />}>
+                    <Text type="code" size="xsm">{user?.id ?? '…'}</Text>
+                  </MetadataListItem>
+                  <MetadataListItem label="注册时间" icon={<Icon icon={CalendarDays} size="xsm" />}>
+                    <Text size="xsm">
+                      {user?.createdAt ? new Date(user.createdAt).toLocaleDateString('zh-CN') : '…'}
+                    </Text>
+                  </MetadataListItem>
+                </MetadataList>
+              </VStack>
+            </Card>
 
-            {usage && usage.kb_usage && (
-              <div className="mt-4">
-                <span className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                  <Database className="size-3" /> 知识库利用率(面试轮次实际引用背景/资料的占比)
-                </span>
-                <div className="mt-2 flex items-center gap-3">
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                    <div className="h-full rounded-full bg-primary" style={{ width: `${usage.kb_usage.pct}%` }} />
-                  </div>
-                  <span className="tnum shrink-0 text-xs text-muted-foreground">
-                    {usage.kb_usage.used_rounds}/{usage.kb_usage.total_rounds} 轮 · {usage.kb_usage.pct}%
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
+            {/* 外观 */}
+            <Card>
+              <VStack gap={3}>
+                <VStack gap={1}>
+                  <Heading level={2}><Icon icon={Palette} size="sm" /> 外观</Heading>
+                  <Text type="supporting">选择界面的明暗外观</Text>
+                </VStack>
+                <SegmentedControl
+                  label="外观模式"
+                  value={themeMode}
+                  onChange={(v) => setTheme(v)}
+                  layout="fill"
+                >
+                  <SegmentedControlItem value="light" label="浅色" icon={<Icon icon={Sun} size="sm" />} />
+                  <SegmentedControlItem value="dark" label="深色" icon={<Icon icon={Moon} size="sm" />} />
+                  <SegmentedControlItem value="system" label="跟随系统" icon={<Icon icon={Monitor} size="sm" />} />
+                </SegmentedControl>
+                <Text type="supporting">{THEME_HINTS[themeMode] ?? ''}</Text>
+              </VStack>
+            </Card>
 
-          <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">
-            LLM 网关统一计量(4.9):每次调用累计次数与 token,按 provider 分布;用量为演示数据,仅统计登录用户自身。
-          </p>
-        </div>
+            {/* 面试偏好 */}
+            <Card>
+              <VStack gap={3}>
+                <VStack gap={1}>
+                  <Heading level={2}><Icon icon={SlidersHorizontal} size="sm" /> 面试偏好</Heading>
+                  <Text type="supporting">新建面试时自动预填以下默认值,可在弹窗中临时修改</Text>
+                </VStack>
+
+                <HStack gap={3}>
+                  <Selector
+                    label="默认岗位"
+                    options={ROLE_OPTIONS}
+                    value={prefs.role}
+                    onChange={(v) => updatePrefs({ role: v })}
+                    width="100%"
+                  />
+                  <TextInput
+                    label="默认职级"
+                    value={prefs.level}
+                    onChange={(v) => updatePrefs({ level: v })}
+                    width="100%"
+                    placeholder="如 P6"
+                    description="自由填写,如 P5 / P7 / 高级工程师"
+                  />
+                </HStack>
+
+                <Switch
+                  label="默认携带简历诊断"
+                  description="新建面试时勾选「携带简历诊断」,优先考察短板"
+                  value={prefs.carry}
+                  onChange={(c) => updatePrefs({ carry: c })}
+                  labelPosition="start"
+                  labelSpacing="spread"
+                />
+
+                <HStack hAlign="end">
+                  <Button label="恢复默认" variant="ghost" onClick={restoreDefaultPrefs} />
+                </HStack>
+              </VStack>
+            </Card>
+
+            {/* 用量统计 */}
+            <Card>
+              <VStack gap={3}>
+                <HStack hAlign="between" vAlign="start">
+                  <VStack gap={1}>
+                    <Heading level={2}><Icon icon={Activity} size="sm" /> 用量统计</Heading>
+                    <Text type="supporting">{usage ? `${usage.month} 月度累计,每 5 分钟刷新` : '加载中…'}</Text>
+                  </VStack>
+                  <IconButton
+                    label="刷新用量"
+                    icon={<Icon icon={RefreshCw} size="sm" />}
+                    variant="ghost"
+                    tooltip="刷新用量"
+                    isLoading={usageLoading}
+                    onClick={load}
+                  />
+                </HStack>
+
+                {!usage && (
+                  <VStack gap={2}>
+                    <ProgressBar isIndeterminate label="加载用量" />
+                    <Text type="supporting">正在拉取本月用量统计…</Text>
+                  </VStack>
+                )}
+
+                {usage && (
+                  <>
+                    <List hasDividers>
+                      <ListItem
+                        label="调用次数"
+                        endContent={<Text size="lg" weight="semibold" hasTabularNumbers>{usage.calls}</Text>}
+                      />
+                      <ListItem
+                        label="输入 token"
+                        endContent={<Text size="lg" weight="semibold" hasTabularNumbers>{usage.tokensIn.toLocaleString()}</Text>}
+                      />
+                      <ListItem
+                        label="输出 token"
+                        endContent={<Text size="lg" weight="semibold" hasTabularNumbers>{usage.tokensOut.toLocaleString()}</Text>}
+                      />
+                    </List>
+
+                    {providerTotal > 0 && (
+                      <>
+                        <Divider />
+                        <VStack gap={2}>
+                          <Text type="label">Provider 分布</Text>
+                          {Object.entries(usage.providers).map(([name, n]) => (
+                            <VStack key={name} gap={1}>
+                              <HStack hAlign="between">
+                                <Text weight="medium">{name}</Text>
+                                <Text type="supporting" hasTabularNumbers>{n} 次 · {Math.round((n / providerTotal) * 100)}%</Text>
+                              </HStack>
+                              <ProgressBar
+                                label={`${name} 调用占比`}
+                                value={n}
+                                max={providerTotal}
+                                isLabelHidden
+                              />
+                            </VStack>
+                          ))}
+                        </VStack>
+                      </>
+                    )}
+
+                    {usage.kb_usage && (
+                      <>
+                        <Divider />
+                        <VStack gap={1.5}>
+                          <HStack gap={1.5} vAlign="center">
+                            <Icon icon={Database} size="sm" color="secondary" />
+                            <Text weight="medium">知识库利用率</Text>
+                          </HStack>
+                          <Text type="supporting">面试轮次中实际引用背景/资料的占比</Text>
+                          <ProgressBar
+                            label="知识库利用率"
+                            value={usage.kb_usage.pct}
+                            hasValueLabel
+                            formatValueLabel={(v) => `${usage.kb_usage!.used_rounds}/${usage.kb_usage!.total_rounds} 轮 · ${v}%`}
+                          />
+                        </VStack>
+                      </>
+                    )}
+
+                    <Text type="supporting">
+                      LLM 网关统一计量(4.9):每次调用累计次数与 token,按 provider 分布;用量为演示数据,仅统计登录用户自身。
+                    </Text>
+                  </>
+                )}
+              </VStack>
+            </Card>
+
+            {/* 关于 */}
+            <Card>
+              <VStack gap={3}>
+                <VStack gap={1}>
+                  <Heading level={2}><Icon icon={Info} size="sm" /> 关于</Heading>
+                  <Text type="supporting">应用信息与服务状态</Text>
+                </VStack>
+
+                <List hasDividers>
+                  <ListItem label="应用名称" endContent={<Text>AI 面试助手</Text>} />
+                  <ListItem label="版本" endContent={<Text type="code" size="xsm">v{APP_VERSION}</Text>} />
+                  <ListItem
+                    label="数据存储"
+                    endContent={<Text type="supporting">会话与报告存于服务端</Text>}
+                  />
+                  <ListItem
+                    label="服务状态"
+                    endContent={
+                      <HStack gap={1.5} vAlign="center">
+                        <StatusDot
+                          variant={health === 'ok' ? 'success' : health === 'down' ? 'error' : 'neutral'}
+                          label={health === 'ok' ? '服务正常' : health === 'down' ? '服务不可用' : '检测中'}
+                          isPulsing={health === 'checking'}
+                        />
+                        <Text type="supporting">
+                          {health === 'ok' ? '正常' : health === 'down' ? '不可用' : '检测中'}
+                        </Text>
+                      </HStack>
+                    }
+                  />
+                </List>
+
+                <Divider />
+
+                <HStack hAlign="between" vAlign="center">
+                  <Text type="supporting">退出后需要重新登录才能继续使用</Text>
+                  <Button
+                    label={loggingOut ? '退出中…' : '退出登录'}
+                    variant="destructive"
+                    icon={<Icon icon={LogOut} size="sm" />}
+                    isLoading={loggingOut}
+                    onClick={logout}
+                  />
+                </HStack>
+              </VStack>
+            </Card>
+          </VStack>
+        </HStack>
       </ScrollArea>
     </div>
   )

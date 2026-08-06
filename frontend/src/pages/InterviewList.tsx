@@ -13,16 +13,10 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog'
 import { api, ApiError } from '@/lib/api'
+import { ROLE_OPTIONS, loadPrefs } from '@/lib/prefs'
 import type { InterviewListItem, InterviewState, ResumeListItem } from '@/lib/types'
 import { toast } from 'sonner'
 import Brand from '@/components/app/Brand'
-
-const ROLE_OPTIONS = [
-  { value: 'backend', label: '后端 backend' },
-  { value: 'frontend', label: '前端 frontend' },
-  { value: 'algo', label: '算法 algo' },
-  { value: 'product', label: '产品 product' },
-]
 
 // 会话入口页:有会话 → 直达最近一场(侧边栏承担列表);无会话 → 引导新建。
 // ?new=1(侧边栏「新建面试」)→ 打开创建弹窗。
@@ -35,13 +29,14 @@ export default function InterviewList() {
   const nav = useNavigate()
   const [params, setParams] = useSearchParams()
 
-  // 表单
-  const [fRole, setFRole] = useState('backend')
-  const [fLevel, setFLevel] = useState('P6')
+  // 表单(默认值来自设置页的「面试偏好」,可临时修改)
+  const [prefs] = useState(loadPrefs)
+  const [fRole, setFRole] = useState(prefs.role)
+  const [fLevel, setFLevel] = useState(prefs.level)
   const [fCompany, setFCompany] = useState('')
   const [fJd, setFJd] = useState('')
   const [fResume, setFResume] = useState('')
-  const [fCarry, setFCarry] = useState(false)
+  const [fCarry, setFCarry] = useState(prefs.carry)
   const didRedirectRef = useRef(false) // 直达最近一场只执行一次(入口行为);防创建成功后抢跳
 
   const load = useCallback(async () => {
