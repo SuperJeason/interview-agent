@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, FileText, Target, BookOpen, TrendingUp, Sparkles, CheckCircle2,
-  ChevronDown, Lightbulb, RotateCcw, Loader2, AlertTriangle, Trash2,
+  ChevronDown, Lightbulb, RotateCcw, Loader2, AlertTriangle,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -13,6 +13,7 @@ import { toast } from 'sonner'
 import ScoreRing from '@/components/app/ScoreRing'
 import DimensionBar from '@/components/app/DimensionBar'
 import ConfirmDialog from '@/components/app/ConfirmDialog'
+import SessionActionsMenu from '@/components/app/SessionActionsMenu'
 
 const SEVERITY_LABEL: Record<string, string> = { high: '严重', med: '中等', low: '轻微' }
 
@@ -26,6 +27,13 @@ export default function HistoryDetail() {
   const [confirmDelete, setConfirmDelete] = useState(false) // 删除会话确认
   const [deleting, setDeleting] = useState(false)
   const pollRef = useRef<number | null>(null)
+
+  // 重命名会话(报告页头部三点菜单)
+  async function renameConversation(newName: string) {
+    if (!id) return
+    await api(`/interviews/${id}`, { method: 'PATCH', body: { name: newName } })
+    toast.success('已重命名')
+  }
 
   // 删除会话:级联删除报告/分支后回列表
   async function deleteConversation() {
@@ -192,16 +200,12 @@ export default function HistoryDetail() {
         <span className="mx-1 h-4 w-px bg-border" />
         <FileText className="size-4 text-primary" />
         <h2 className="font-display font-semibold tracking-tight">复盘报告</h2>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setConfirmDelete(true)}
-          className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-          title="删除会话"
-        >
-          <Trash2 className="size-4" />
-          <span className="hidden sm:inline">删除</span>
-        </Button>
+        <SessionActionsMenu
+          name="复盘报告"
+          onRename={renameConversation}
+          onDelete={() => setConfirmDelete(true)}
+          className="size-8 rounded-lg hover:bg-destructive/10 hover:text-destructive"
+        />
         <Button
           variant="outline"
           size="sm"

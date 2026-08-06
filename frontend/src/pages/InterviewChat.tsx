@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import {
   ArrowLeft, AlertTriangle, Send, SkipForward, Square, FileText, MessageSquare, Bot, Lightbulb,
   BookOpen, ChevronDown, CheckCircle2, Sparkles, Target, TrendingUp, Loader2, ClipboardCheck,
-  GitFork, Copy, Check, RotateCcw, Flag, Trash2,
+  GitFork, Copy, Check, RotateCcw, Flag,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -22,6 +22,7 @@ import ScoreRing from '@/components/app/ScoreRing'
 import DimensionBar from '@/components/app/DimensionBar'
 import ThinkingBlock from '@/components/app/ThinkingBlock'
 import ConfirmDialog from '@/components/app/ConfirmDialog'
+import SessionActionsMenu from '@/components/app/SessionActionsMenu'
 // Markdown 渲染器(react-markdown + highlight.js)体积大,动态加载拆出主包;
 // 首次渲染前 fallback 纯文本,chunk 就绪后自动切换
 const Markdown = lazy(() => import('@/components/app/Markdown'))
@@ -421,6 +422,13 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
     }
   }
 
+  // 重命名会话(头部三点菜单)
+  async function renameConversation(newName: string) {
+    if (!id) return
+    await api(`/interviews/${id}`, { method: 'PATCH', body: { name: newName } })
+    toast.success('已重命名')
+  }
+
   return (
     <div className="flex h-full flex-col">
       {/* 会话头部 */}
@@ -436,17 +444,13 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
           难度 {state?.difficulty === 0 ? '标准' : state?.difficulty === 1 ? '+1' : '-1'}
         </Badge>
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {/* 删除对话(危险操作,确认弹窗) */}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setConfirmDelete(true)}
-            className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            title="删除对话"
-          >
-            <Trash2 className="size-4" />
-            <span className="hidden sm:inline">删除</span>
-          </Button>
+          {/* 会话操作菜单:重命名 + 删除(三点) */}
+          <SessionActionsMenu
+            name={state?.config.role && state?.config.level ? `${state.config.role} · ${state.config.level}` : '会话'}
+            onRename={renameConversation}
+            onDelete={() => setConfirmDelete(true)}
+            className="size-8 rounded-lg hover:bg-destructive/10 hover:text-destructive"
+          />
           {report && (
             <Button
               variant="ghost"

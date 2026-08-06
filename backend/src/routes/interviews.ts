@@ -113,7 +113,7 @@ export function createInterviewsRouter(
   router.get('/', async (c) => {
     const userId = c.get('userId');
     const rows = await getDb()
-      .select({ id: interviews.id, status: interviews.status, createdAt: interviews.createdAt, finishedAt: interviews.finishedAt, configJson: interviews.configJson, roundCount: interviews.stateJson })
+      .select({ id: interviews.id, name: interviews.name, status: interviews.status, createdAt: interviews.createdAt, finishedAt: interviews.finishedAt, configJson: interviews.configJson, roundCount: interviews.stateJson })
       .from(interviews)
       .where(eq(interviews.userId, userId))
       .orderBy(desc(interviews.createdAt))
@@ -123,6 +123,7 @@ export function createInterviewsRouter(
       const state = r.roundCount as { rounds?: unknown[]; status?: string };
       return {
         id: r.id,
+        name: r.name,
         role: cfgJson.role ?? '',
         level: cfgJson.level ?? '',
         company: cfgJson.company ?? '',
@@ -345,6 +346,18 @@ export function createInterviewsRouter(
       await stream.writeSSE({ event: 'debrief_queued', data: JSON.stringify({}) });
       await stream.writeSSE({ event: 'done', data: JSON.stringify({ ok: true }) });
     });
+  });
+
+  // 重命名会话(自定义显示名;分支默认名也可覆盖)
+  router.patch('/:id', async (c) => {
+    const userId = c.get('userId');
+    const id = c.req.param('id');
+    const body = z.object({ name: z.string().trim().min(1).max(64) }).safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: '名称无效(1-64 字符)' }, 400);
+    const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!row) return c.json({ error: '面试不存在' }, 404);
+    await getDb().update(interviews).set({ name: body.data.name }).where(eq(interviews.id, id));
+    return c.json({ ok: true, name: body.data.name });
   });
 
   // 删除会话(对话删除):DB FK 级联清复盘报告 + 分支子会话;排队中的复盘任务移除;画像短板引用清理。

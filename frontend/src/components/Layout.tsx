@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { MessagesSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, Trash2, X } from 'lucide-react'
+import { MessagesSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from 'lucide-react'
 import { getToken, setToken, getRefreshToken, api, ApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import Brand from '@/components/app/Brand'
 import AmbientBackground from '@/components/app/AmbientBackground'
 import ConfirmDialog from '@/components/app/ConfirmDialog'
+import SessionActionsMenu from '@/components/app/SessionActionsMenu'
 import ThemeToggle from '@/components/app/ThemeToggle'
 import UserMenu from '@/components/app/UserMenu'
 import MobileTabBar from '@/components/app/MobileTabBar'
@@ -115,6 +116,13 @@ export default function Layout() {
       setDeleting(false)
       setDeleteTarget(null)
     }
+  }
+
+  // ---- 重命名会话:本地同步更新列表(刷新后由列表接口返回 name) ----
+  async function renameSession(id: string, newName: string) {
+    await api(`/interviews/${id}`, { method: 'PATCH', body: { name: newName } })
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, name: newName } : s)))
+    toast.success('已重命名')
   }
   // 会话列表全模块常显(open-webui 侧栏形态):简历/历史/记忆/设置页同样保留
   // 页面切换动画 key:按路由模式(参数归一)变化,仅跨页面切换时重放动画
@@ -316,14 +324,13 @@ export default function Layout() {
                                   </span>
                                   <span className="tnum truncate pl-3 text-[11px] text-muted-foreground">{sub}</span>
                                 </button>
-                                {/* 删除会话(悬停出现,防误触) */}
-                                <button
-                                  onClick={() => setDeleteTarget(s)}
-                                  title="删除会话"
-                                  className="absolute top-1/2 right-1.5 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-all duration-150 hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
-                                >
-                                  <Trash2 className="size-3.5" />
-                                </button>
+                                {/* 会话操作菜单:重命名 + 删除(悬停出现,防误触) */}
+                                <SessionActionsMenu
+                                  name={s.name || `${s.role || '未知岗位'} · ${s.level}`}
+                                  onRename={(n) => renameSession(s.id, n)}
+                                  onDelete={() => setDeleteTarget(s)}
+                                  className="absolute top-1/2 right-1.5 z-10 -translate-y-1/2 bg-transparent opacity-0 transition-all duration-150 hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+                                />
                               </div>
                             )
                           })}

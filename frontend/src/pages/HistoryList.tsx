@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { FileText, CalendarDays, MessagesSquare, Building2, ArrowUpRight, History, Trash2 } from 'lucide-react'
+import { FileText, CalendarDays, MessagesSquare, Building2, ArrowUpRight, History } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { api, ApiError } from '@/lib/api'
@@ -10,6 +10,7 @@ import PageHeader from '@/components/app/PageHeader'
 import EmptyState from '@/components/app/EmptyState'
 import ListSkeleton from '@/components/app/ListSkeleton'
 import ConfirmDialog from '@/components/app/ConfirmDialog'
+import SessionActionsMenu from '@/components/app/SessionActionsMenu'
 
 export default function HistoryList() {
   const [list, setList] = useState<InterviewListItem[]>([])
@@ -39,6 +40,13 @@ export default function HistoryList() {
       setDeleting(false)
       setDeleteTarget(null)
     }
+  }
+
+  // 重命名历史会话:本地同步更新卡片标题
+  async function renameSession(id: string, newName: string) {
+    await api(`/interviews/${id}`, { method: 'PATCH', body: { name: newName } })
+    setList((prev) => prev.map((i) => (i.id === id ? { ...i, name: newName } : i)))
+    toast.success('已重命名')
   }
 
   return (
@@ -74,7 +82,7 @@ export default function HistoryList() {
                     <FileText className="size-4" strokeWidth={1.9} />
                   </span>
                   <span className="min-w-0 truncate text-[15px] font-semibold tracking-tight">
-                    {iv.role || '未知岗位'} · {iv.level}
+                    {iv.name || `${iv.role || '未知岗位'} · ${iv.level}`}
                   </span>
                   <Badge variant="outline" className="ml-auto shrink-0 text-[10px]">
                     {iv.roundCount} 轮
@@ -103,14 +111,13 @@ export default function HistoryList() {
                   <ArrowUpRight className="size-3.5" />
                 </span>
               </button>
-              {/* 删除(悬停出现,防误触) */}
-              <button
-                onClick={() => setDeleteTarget(iv)}
-                title="删除会话"
-                className="absolute top-4 right-3.5 z-10 flex size-7 items-center justify-center rounded-lg text-muted-foreground/40 opacity-0 transition-all duration-150 hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
-              >
-                <Trash2 className="size-4" />
-              </button>
+              {/* 会话操作菜单:重命名 + 删除(悬停出现) */}
+              <SessionActionsMenu
+                name={iv.name || `${iv.role || '未知岗位'} · ${iv.level}`}
+                onRename={(n) => renameSession(iv.id, n)}
+                onDelete={() => setDeleteTarget(iv)}
+                className="absolute top-3.5 right-3 z-10 size-7 rounded-lg bg-transparent opacity-0 transition-all duration-150 hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+              />
             </div>
           ))}
         </div>
