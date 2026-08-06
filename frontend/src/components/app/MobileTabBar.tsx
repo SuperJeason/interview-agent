@@ -11,7 +11,7 @@ export default function MobileTabBar({ className }: { className?: string }) {
     <nav
       aria-label="主导航(移动端)"
       className={cn(
-        'relative z-10 grid grid-cols-5 border-t border-border/70 bg-background/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md',
+        'relative z-10 grid grid-cols-6 border-t border-border/70 bg-background/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md',
         className,
       )}
     >

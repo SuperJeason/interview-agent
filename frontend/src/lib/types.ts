@@ -197,3 +197,21 @@ export interface ResumeListItem {
   hasReview: boolean
   hasJd: boolean
 }
+// 知识库
+export type KnowledgeSourceType = 'company' | 'jd' | 'tech' | 'notes'
+
+export interface KnowledgeDoc {
+  id: string
+  title: string
+  sourceType: KnowledgeSourceType
+  createdAt: string
+  chunkCount: number
+  embeddedCount: number
+}
+
+export interface KnowledgeSearchHit {
+  doc: string
+  chunk: number
+  distance: number
+  text: string
+}

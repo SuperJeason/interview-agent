@@ -8,6 +8,7 @@ import ResumeList from '@/pages/ResumeList'
 import ResumeDetail from '@/pages/ResumeDetail'
 import HistoryList from '@/pages/HistoryList'
 import HistoryDetail from '@/pages/HistoryDetail'
+import Knowledge from '@/pages/Knowledge'
 import Memory from '@/pages/Memory'
 import Settings from '@/pages/Settings'
 
@@ -26,6 +27,7 @@ export default function App() {
           <Route path="/resumes/:id" element={<ResumeDetail />} />
           <Route path="/history" element={<HistoryList />} />
           <Route path="/history/:id" element={<HistoryDetail />} />
+          <Route path="/knowledge" element={<Knowledge />} />
           <Route path="/memory" element={<Memory />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/interviews" replace />} />

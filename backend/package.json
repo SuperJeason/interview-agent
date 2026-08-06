@@ -16,6 +16,7 @@
     "db:generate": "drizzle-kit generate",
     "models": "tsx scripts/download-models.ts",
     "seed": "tsx scripts/seed.ts",
+    "bulk:import": "tsx scripts/bulk-import.ts",
     "verify:kb": "tsx scripts/verify-knowledge.ts",
     "verify:llm": "tsx scripts/verify-llm.ts",
     "typecheck": "tsc --noEmit"

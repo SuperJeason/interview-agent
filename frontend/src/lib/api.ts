@@ -85,23 +85,37 @@ async function errorFrom(res: Response): Promise<ApiError> {
   return new ApiError(res.status, msg)
 }
 
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
-  const doFetch = (): Promise<Response> =>
-    fetch('/api' + path, {
-      method: opts.method ?? 'GET',
-      headers: headers(),
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    })
-
-  let res = await doFetch()
+// 统一请求:401 自动走 refresh token 轮换(单飞,重试一次),失败才清理会话跳登录
+async function rawFetch(path: string, init: RequestInit): Promise<Response> {
+  let res = await fetch('/api' + path, init)
   if (res.status === 401 && !isAuthPath(path)) {
     const ok = await tryRefresh()
-    if (ok) res = await doFetch() // 重试一次
+    if (ok) res = await fetch('/api' + path, init) // 重试一次
     else {
       setToken(null)
       if (!location.pathname.startsWith('/login')) location.href = '/login'
     }
   }
+  return res
+}
+
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+  const res = await rawFetch(path, {
+    method: opts.method ?? 'GET',
+    headers: headers(),
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  })
+  if (!res.ok) throw await errorFrom(res)
+  return res.json() as Promise<T>
+}
+
+// multipart 上传(文件类,如知识库 PDF/文本):不设 Content-Type,浏览器自动带 boundary
+export async function apiForm<T = unknown>(path: string, form: FormData): Promise<T> {
+  const res = await rawFetch(path, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${getToken()}` },
+    body: form,
+  })
   if (!res.ok) throw await errorFrom(res)
   return res.json() as Promise<T>
 }

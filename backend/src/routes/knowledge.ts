@@ -1,9 +1,9 @@
 // 知识库路由(设计 4.4 / 7 节):上传(文本/PDF/粘贴)/ 列表 / 删除 / 检索测试
 import { Hono } from 'hono';
-import { desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '../db/index.js';
-import { knowledgeDocs } from '../db/schema.js';
+import { knowledgeDocs, knowledgeChunks } from '../db/schema.js';
 import type { AppConfig } from '../config.js';
 import { KnowledgeBase, type DocSourceType } from '../services/knowledge.js';
 import type { KbEmbedQueueService } from '../services/kb-embed-queue.js';
@@ -70,13 +70,22 @@ export function createKnowledgeRouter(cfg: AppConfig, auth: AuthService, embedQu
     return c.json({ id: result.docId, chunk_count: result.chunkCount, embedded: result.embedded, queued: result.queued ?? false }, 201);
   });
 
-  // 列表
+  // 列表(带嵌入状态:块数 + 已嵌入块数,前端据此展示 已嵌入/嵌入中/未嵌入)
   router.get('/', async (c) => {
     const userId = c.get('userId');
     const rows = await getDb()
-      .select({ id: knowledgeDocs.id, title: knowledgeDocs.title, sourceType: knowledgeDocs.sourceType, createdAt: knowledgeDocs.createdAt })
+      .select({
+        id: knowledgeDocs.id,
+        title: knowledgeDocs.title,
+        sourceType: knowledgeDocs.sourceType,
+        createdAt: knowledgeDocs.createdAt,
+        chunkCount: count(knowledgeChunks.id),
+        embeddedCount: sql<number>`count(${knowledgeChunks.embedding})`,
+      })
       .from(knowledgeDocs)
+      .leftJoin(knowledgeChunks, eq(knowledgeChunks.docId, knowledgeDocs.id))
       .where(eq(knowledgeDocs.userId, userId))
+      .groupBy(knowledgeDocs.id)
       .orderBy(desc(knowledgeDocs.createdAt))
       .limit(200);
     return c.json(rows);
@@ -88,6 +97,24 @@ export function createKnowledgeRouter(cfg: AppConfig, auth: AuthService, embedQu
     const ok = await kb.deleteDocument(c.req.param('id'), userId);
     if (!ok) return c.json({ error: '文档不存在' }, 404);
     return c.json({ ok: true });
+  });
+
+  // 重试嵌入(嵌入失败/中断的文档):有队列则入队后台补,无队列同步执行
+  router.post('/:id/reembed', async (c) => {
+    const userId = c.get('userId');
+    const docId = c.req.param('id');
+    const [doc] = await getDb()
+      .select({ id: knowledgeDocs.id })
+      .from(knowledgeDocs)
+      .where(and(eq(knowledgeDocs.id, docId), eq(knowledgeDocs.userId, userId)))
+      .limit(1);
+    if (!doc) return c.json({ error: '文档不存在' }, 404);
+    if (embedQueue) {
+      await embedQueue.enqueue(docId, userId);
+      return c.json({ ok: true, queued: true });
+    }
+    const ok = await kb.embedDocument(docId);
+    return c.json({ ok, queued: false });
   });
 
   // 检索测试(debug,设计 7 节)
