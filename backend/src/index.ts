@@ -82,7 +82,7 @@ async function main(): Promise<void> {
     console.log('[kb] 知识库嵌入队列就绪(上传秒回,向量后台补)');
     app.route('/api/resumes', createResumesRouter(cfg, llm, auth));
     app.route('/api/knowledge', createKnowledgeRouter(cfg, auth, kbEmbedQueue));
-    app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, debriefQueue!, initQueue!));
+    app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, debriefQueue!, initQueue!, memory));
     app.route('/api/me', createMemoryRouter(memory!, auth, redis));
     console.log('[routes] /api/resumes + /api/knowledge + /api/interviews + /api/me(memory) 已挂载(需登录)');
   } else {

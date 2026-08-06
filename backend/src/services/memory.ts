@@ -210,6 +210,20 @@ export class MemoryService {
     }
   }
 
+  /** 删除会话后清理画像中指向该会话的短板引用(4.7 完整性):移除 weak_spots 中 interview_id 匹配项,避免记忆页跳转死链 */
+  async scrubInterview(userId: string, interviewId: string): Promise<void> {
+    const lockKey = `profile:${userId}:lock`;
+    const locked = await this.redis.lock(lockKey, PROFILE_LOCK_TTL).catch(() => true);
+    try {
+      const existing = await this.getProfile(userId);
+      const next = { ...existing, weak_spots: existing.weak_spots.filter((w) => w.interview_id !== interviewId) };
+      if (next.weak_spots.length === existing.weak_spots.length) return;
+      await this.upsertProfile(userId, next);
+    } finally {
+      if (locked) await this.redis.unlock(lockKey).catch(() => {});
+    }
+  }
+
   // ---------- 用户显式操作(4.7 ④) ----------
 
   async resolveWeakSpot(userId: string, topic: string): Promise<void> {

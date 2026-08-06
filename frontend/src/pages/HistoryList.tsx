@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { FileText, CalendarDays, MessagesSquare, Building2, ArrowUpRight, History } from 'lucide-react'
+import { FileText, CalendarDays, MessagesSquare, Building2, ArrowUpRight, History, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { api, ApiError } from '@/lib/api'
@@ -9,10 +9,13 @@ import { toast } from 'sonner'
 import PageHeader from '@/components/app/PageHeader'
 import EmptyState from '@/components/app/EmptyState'
 import ListSkeleton from '@/components/app/ListSkeleton'
+import ConfirmDialog from '@/components/app/ConfirmDialog'
 
 export default function HistoryList() {
   const [list, setList] = useState<InterviewListItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [deleteTarget, setDeleteTarget] = useState<InterviewListItem | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const nav = useNavigate()
 
   useEffect(() => {
@@ -21,6 +24,22 @@ export default function HistoryList() {
       .catch((e) => toast.error(e instanceof ApiError ? e.message : '加载失败'))
       .finally(() => setLoading(false))
   }, [])
+
+  // 删除历史会话:后端级联清报告/分支,本地移除卡片
+  async function confirmDelete() {
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
+    try {
+      await api(`/interviews/${deleteTarget.id}`, { method: 'DELETE' })
+      toast.success('会话已删除')
+      setList((prev) => prev.filter((i) => i.id !== deleteTarget.id))
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '删除失败')
+    } finally {
+      setDeleting(false)
+      setDeleteTarget(null)
+    }
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -41,49 +60,73 @@ export default function HistoryList() {
           )}
 
           {list.map((iv, i) => (
-            <button
+            <div
               key={iv.id}
-              onClick={() => nav(`/history/${iv.id}`)}
               style={{ animationDelay: `${Math.min(i, 8) * 45}ms` }}
-              className="paper-card paper-card-hover animate-in-up group flex flex-col gap-3 p-5 text-left"
+              className="group relative"
             >
-              <div className="flex items-center gap-2.5">
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                  <FileText className="size-4" strokeWidth={1.9} />
-                </span>
-                <span className="min-w-0 truncate text-[15px] font-semibold tracking-tight">
-                  {iv.role || '未知岗位'} · {iv.level}
-                </span>
-                <Badge variant="outline" className="ml-auto shrink-0 text-[10px]">
-                  {iv.roundCount} 轮
-                </Badge>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <span className="tnum inline-flex items-center gap-1 text-[11px]">
-                  <CalendarDays className="size-3.5" />
-                  {new Date(iv.createdAt).toLocaleString()}
-                </span>
-                {iv.company && (
-                  <span className="inline-flex items-center gap-1">
-                    <Building2 className="size-3.5" />
-                    {iv.company}
+              <button
+                onClick={() => nav(`/history/${iv.id}`)}
+                className="paper-card paper-card-hover animate-in-up flex w-full flex-col gap-3 p-5 pr-11 text-left"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <FileText className="size-4" strokeWidth={1.9} />
                   </span>
-                )}
-                <span className="inline-flex items-center gap-1">
-                  <MessagesSquare className="size-3.5" />
-                  {iv.roundCount} 轮问答
-                </span>
-              </div>
+                  <span className="min-w-0 truncate text-[15px] font-semibold tracking-tight">
+                    {iv.role || '未知岗位'} · {iv.level}
+                  </span>
+                  <Badge variant="outline" className="ml-auto shrink-0 text-[10px]">
+                    {iv.roundCount} 轮
+                  </Badge>
+                </div>
 
-              <span className="mt-auto inline-flex items-center gap-1 text-xs font-medium text-primary opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-                查看复盘
-                <ArrowUpRight className="size-3.5" />
-              </span>
-            </button>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                  <span className="tnum inline-flex items-center gap-1 text-[11px]">
+                    <CalendarDays className="size-3.5" />
+                    {new Date(iv.createdAt).toLocaleString()}
+                  </span>
+                  {iv.company && (
+                    <span className="inline-flex items-center gap-1">
+                      <Building2 className="size-3.5" />
+                      {iv.company}
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1">
+                    <MessagesSquare className="size-3.5" />
+                    {iv.roundCount} 轮问答
+                  </span>
+                </div>
+
+                <span className="mt-auto inline-flex items-center gap-1 text-xs font-medium text-primary opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                  查看复盘
+                  <ArrowUpRight className="size-3.5" />
+                </span>
+              </button>
+              {/* 删除(悬停出现,防误触) */}
+              <button
+                onClick={() => setDeleteTarget(iv)}
+                title="删除会话"
+                className="absolute top-4 right-3.5 z-10 flex size-7 items-center justify-center rounded-lg text-muted-foreground/40 opacity-0 transition-all duration-150 hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+              >
+                <Trash2 className="size-4" />
+              </button>
+            </div>
           ))}
         </div>
       </ScrollArea>
+
+      {/* 删除确认弹窗 */}
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(o) => !o && setDeleteTarget(null)}
+        title="删除这场历史会话?"
+        description={
+          <>将删除「{deleteTarget?.role ?? ''} · {deleteTarget?.level ?? ''}」的全部对话记录与复盘报告(分支会话一并删除),此操作不可恢复。</>
+        }
+        loading={deleting}
+        onConfirm={confirmDelete}
+      />
     </div>
   )
 }

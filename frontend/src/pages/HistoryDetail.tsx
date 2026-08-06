@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, FileText, Target, BookOpen, TrendingUp, Sparkles, CheckCircle2,
-  ChevronDown, Lightbulb, RotateCcw, Loader2, AlertTriangle,
+  ChevronDown, Lightbulb, RotateCcw, Loader2, AlertTriangle, Trash2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -12,6 +12,7 @@ import type { DebriefStatusInfo, ReportJson } from '@/lib/types'
 import { toast } from 'sonner'
 import ScoreRing from '@/components/app/ScoreRing'
 import DimensionBar from '@/components/app/DimensionBar'
+import ConfirmDialog from '@/components/app/ConfirmDialog'
 
 const SEVERITY_LABEL: Record<string, string> = { high: '严重', med: '中等', low: '轻微' }
 
@@ -22,7 +23,25 @@ export default function HistoryDetail() {
   const [debrief, setDebrief] = useState<DebriefStatusInfo | null>(null)
   const [notFound, setNotFound] = useState(false)
   const [reopening, setReopening] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false) // 删除会话确认
+  const [deleting, setDeleting] = useState(false)
   const pollRef = useRef<number | null>(null)
+
+  // 删除会话:级联删除报告/分支后回列表
+  async function deleteConversation() {
+    if (!id || deleting) return
+    setDeleting(true)
+    try {
+      await api(`/interviews/${id}`, { method: 'DELETE' })
+      toast.success('会话已删除')
+      nav('/history')
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '删除失败')
+    } finally {
+      setDeleting(false)
+      setConfirmDelete(false)
+    }
+  }
 
   // 恢复继续作答:回到对话页继续回答,再次结束会重新生成报告
   async function reopen() {
@@ -174,6 +193,16 @@ export default function HistoryDetail() {
         <FileText className="size-4 text-primary" />
         <h2 className="font-display font-semibold tracking-tight">复盘报告</h2>
         <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setConfirmDelete(true)}
+          className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+          title="删除会话"
+        >
+          <Trash2 className="size-4" />
+          <span className="hidden sm:inline">删除</span>
+        </Button>
+        <Button
           variant="outline"
           size="sm"
           onClick={reopen}
@@ -318,6 +347,16 @@ export default function HistoryDetail() {
           )}
         </div>
       </ScrollArea>
+
+      {/* 删除确认弹窗 */}
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title="删除这场历史会话?"
+        description="将删除全部对话记录与复盘报告(分支会话一并删除),此操作不可恢复。"
+        loading={deleting}
+        onConfirm={deleteConversation}
+      />
     </div>
   )
 }

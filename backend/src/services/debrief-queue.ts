@@ -107,8 +107,7 @@ export class DebriefQueueService {
   }
 
   // 重试(仅 failed 或 none 且无报告;queued/running 幂等返回;done 拒绝)
-  async retry(interviewId: string, userId: string): Promise<DebriefStatus> {
-    const [iv] = await getDb()
+  async retry(interviewId: string, userId: string): Promise<DebriefStatus> {    const [iv] = await getDb()
       .select({ status: interviews.status, debriefStatus: interviews.debriefStatus })
       .from(interviews)
       .where(and(eq(interviews.id, interviewId), eq(interviews.userId, userId)))
@@ -120,6 +119,15 @@ export class DebriefQueueService {
     if (current === 'done') throw new Error('复盘报告已生成,无需重试');
     await this.enqueue(interviewId, userId);
     return 'queued';
+  }
+
+  /** 删除会话时移除排队中的复盘任务(尽早清理;worker 对已删会话也会跳过,双保险) */
+  async remove(interviewId: string): Promise<void> {
+    try {
+      await this.queue.remove(interviewId);
+    } catch {
+      /* 任务可能已完成/不存在/正被执行,忽略 */
+    }
   }
 
   // 状态 + 进度 + 报告(有效状态:有报告即 done,兼容队列化之前的存量数据)

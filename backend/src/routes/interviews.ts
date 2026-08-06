@@ -12,6 +12,7 @@ import type { KnowledgeBase } from '../services/knowledge.js';
 import { ReplanningInterviewer, type QuestionCounters, type StepEvent } from '../services/interview-agent.js';
 import type { DebriefQueueService } from '../services/debrief-queue.js';
 import type { InterviewInitQueueService } from '../services/init-queue.js';
+import type { MemoryService } from '../services/memory.js';
 import { interviewStateSchema, reportJsonSchema, type AnswerEval, type InterviewState } from '../types.js';
 import { authMiddleware, type AppEnv } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth.js';
@@ -41,6 +42,7 @@ export function createInterviewsRouter(
   auth: AuthService,
   debriefQueue: DebriefQueueService,
   initQueue: InterviewInitQueueService,
+  memory?: MemoryService | null, // 删除会话时清理画像中的短板引用(缺省跳过)
 ): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
   router.use('*', authMiddleware(auth));
@@ -343,6 +345,26 @@ export function createInterviewsRouter(
       await stream.writeSSE({ event: 'debrief_queued', data: JSON.stringify({}) });
       await stream.writeSSE({ event: 'done', data: JSON.stringify({ ok: true }) });
     });
+  });
+
+  // 删除会话(对话删除):DB FK 级联清复盘报告 + 分支子会话;排队中的复盘任务移除;画像短板引用清理。
+  // 删除父会话会级联删除整棵分支树(interviews.parentId onDelete cascade)。
+  router.delete('/:id', async (c) => {
+    const userId = c.get('userId');
+    const id = c.req.param('id');
+    const [row] = await getDb().select().from(interviews).where(and(eq(interviews.id, id), eq(interviews.userId, userId))).limit(1);
+    if (!row) return c.json({ error: '面试不存在' }, 404);
+    // 尽早移除排队中的复盘任务(worker 对已删会话也会跳过,双保险)
+    await debriefQueue.remove(id);
+    await getDb().delete(interviews).where(eq(interviews.id, id));
+    if (memory) {
+      try {
+        await memory.scrubInterview(userId, id);
+      } catch (e) {
+        console.warn(`[interview] 删除会话后画像清理失败(不影响删除): ${e instanceof Error ? e.message : e}`);
+      }
+    }
+    return c.json({ ok: true });
   });
 
   // 复盘状态(4.5 队列化):前端轮询;done 时附带报告

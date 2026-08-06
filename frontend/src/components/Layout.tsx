@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { MessagesSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from 'lucide-react'
-import { getToken, setToken, getRefreshToken, api } from '@/lib/api'
+import { MessagesSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, Trash2, X } from 'lucide-react'
+import { getToken, setToken, getRefreshToken, api, ApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import Brand from '@/components/app/Brand'
 import AmbientBackground from '@/components/app/AmbientBackground'
+import ConfirmDialog from '@/components/app/ConfirmDialog'
 import ThemeToggle from '@/components/app/ThemeToggle'
 import UserMenu from '@/components/app/UserMenu'
 import MobileTabBar from '@/components/app/MobileTabBar'
 import { NAV } from '@/components/app/nav'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { toast } from 'sonner'
 import type { InterviewListItem } from '@/lib/types'
 
 // 应用壳:仿 open-webui(ChatGPT 形态)的单条侧边栏
@@ -67,6 +69,9 @@ export default function Layout() {
   // ---- 会话列表(仅面试模块展示) ----
   const [sessions, setSessions] = useState<InterviewListItem[]>([])
   const [q, setQ] = useState('')
+  // 删除会话:确认弹窗目标 + 删除中状态
+  const [deleteTarget, setDeleteTarget] = useState<InterviewListItem | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -92,6 +97,25 @@ export default function Layout() {
   }, [])
 
   const activeId = loc.pathname.match(/^\/interviews\/([^/]+)/)?.[1] ?? null
+
+  // ---- 删除会话(对话删除):后端级联清报告/分支,本地同步移除;删当前会话 → 回入口自动直达最近一场 ----
+  async function confirmDelete() {
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
+    try {
+      await api(`/interviews/${deleteTarget.id}`, { method: 'DELETE' })
+      toast.success('会话已删除')
+      const id = deleteTarget.id
+      // 本地移除:自身 + 分支(直接子会话 parentId 匹配 / 整棵树 rootId 匹配);其余下次刷新自然消失
+      setSessions((prev) => prev.filter((s) => s.id !== id && s.parentId !== id && s.rootId !== id))
+      if (id === activeId) nav('/interviews')
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '删除失败')
+    } finally {
+      setDeleting(false)
+      setDeleteTarget(null)
+    }
+  }
   // 会话列表全模块常显(open-webui 侧栏形态):简历/历史/记忆/设置页同样保留
   // 页面切换动画 key:按路由模式(参数归一)变化,仅跨页面切换时重放动画
   const routeKey = loc.pathname.replace(/\/[0-9a-fA-F-]{36}(?=\/|$)/, '/:id')
@@ -258,40 +282,49 @@ export default function Layout() {
                               .filter(Boolean)
                               .join(' · ')
                             return (
-                              <button
-                                key={s.id}
-                                onClick={() => nav(`/interviews/${s.id}`)}
-                                aria-current={on ? 'true' : undefined}
-                                className={cn(
-                                  'group relative flex w-full flex-col gap-1 rounded-lg py-2 pl-3 pr-2.5 text-left transition-all duration-150 hover:translate-x-0.5',
-                                  'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
-                                  on ? 'bg-primary/10' : 'hover:bg-sidebar-accent',
-                                )}
-                              >
-                                {on && (
-                                  <span className="rail-indicator-bar absolute top-1/2 left-0 h-5 w-0.5 -translate-y-1/2 rounded-full bg-primary" />
-                                )}
-                                <span className="flex items-center gap-1.5">
-                                  <span
-                                    className={cn(
-                                      'size-1.5 shrink-0 rounded-full',
-                                      s.status === 'in_progress' ? 'dot-live bg-emerald-500' : 'bg-muted-foreground/40',
-                                    )}
-                                  />
-                                  <span
-                                    className={cn(
-                                      'min-w-0 flex-1 truncate text-[13px] font-medium',
-                                      on ? 'text-primary' : 'text-foreground',
-                                    )}
-                                  >
-                                    {s.name || `${s.role || '未知岗位'} · ${s.level}`}
+                              <div key={s.id} className="group relative">
+                                <button
+                                  onClick={() => nav(`/interviews/${s.id}`)}
+                                  aria-current={on ? 'true' : undefined}
+                                  className={cn(
+                                    'relative flex w-full flex-col gap-1 rounded-lg py-2 pl-3 pr-8 text-left transition-all duration-150 hover:translate-x-0.5',
+                                    'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
+                                    on ? 'bg-primary/10' : 'hover:bg-sidebar-accent',
+                                  )}
+                                >
+                                  {on && (
+                                    <span className="rail-indicator-bar absolute top-1/2 left-0 h-5 w-0.5 -translate-y-1/2 rounded-full bg-primary" />
+                                  )}
+                                  <span className="flex items-center gap-1.5">
+                                    <span
+                                      className={cn(
+                                        'size-1.5 shrink-0 rounded-full',
+                                        s.status === 'in_progress' ? 'dot-live bg-emerald-500' : 'bg-muted-foreground/40',
+                                      )}
+                                    />
+                                    <span
+                                      className={cn(
+                                        'min-w-0 flex-1 truncate text-[13px] font-medium',
+                                        on ? 'text-primary' : 'text-foreground',
+                                      )}
+                                    >
+                                      {s.name || `${s.role || '未知岗位'} · ${s.level}`}
+                                    </span>
+                                    <span className="tnum shrink-0 text-[10px] text-muted-foreground/80">
+                                      {s.roundCount} 轮
+                                    </span>
                                   </span>
-                                  <span className="tnum shrink-0 text-[10px] text-muted-foreground/80">
-                                    {s.roundCount} 轮
-                                  </span>
-                                </span>
-                                <span className="tnum truncate pl-3 text-[11px] text-muted-foreground">{sub}</span>
-                              </button>
+                                  <span className="tnum truncate pl-3 text-[11px] text-muted-foreground">{sub}</span>
+                                </button>
+                                {/* 删除会话(悬停出现,防误触) */}
+                                <button
+                                  onClick={() => setDeleteTarget(s)}
+                                  title="删除会话"
+                                  className="absolute top-1/2 right-1.5 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-all duration-150 hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </button>
+                              </div>
                             )
                           })}
                         </div>
@@ -399,6 +432,21 @@ export default function Layout() {
 
       {/* 移动端底部标签栏 */}
       <MobileTabBar className="md:hidden" />
+
+      {/* 删除会话确认弹窗 */}
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(o) => !o && setDeleteTarget(null)}
+        title="删除这场会话?"
+        description={
+          <>
+            将删除「{deleteTarget?.name || `${deleteTarget?.role ?? ''} · ${deleteTarget?.level ?? ''}`}」的全部对话记录,
+            关联的复盘报告{deleteTarget?.rootId ? '' : '与分支会话'}会一并删除,此操作不可恢复。
+          </>
+        }
+        loading={deleting}
+        onConfirm={confirmDelete}
+      />
     </div>
   )
 }
