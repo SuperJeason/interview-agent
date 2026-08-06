@@ -89,7 +89,7 @@ export default function InterviewList() {
         },
       })
       setOpen(false)
-      toast.success('面试已创建,评分卡已按岗位定制')
+      toast.success('面试已创建,评分卡定制中')
       nav(`/interviews/${d.id}`)
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '创建失败')
@@ -197,7 +197,7 @@ export default function InterviewList() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)} className="rounded-lg">取消</Button>
             <Button onClick={create} disabled={creating} className="btn-seal rounded-lg bg-primary hover:bg-primary/90">
-              {creating ? '生成评分卡中…' : '开始面试'}
+              {creating ? '创建中…' : '开始面试'}
             </Button>
           </DialogFooter>
         </DialogContent>

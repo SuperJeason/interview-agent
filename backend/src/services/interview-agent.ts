@@ -68,12 +68,13 @@ export class ReplanningInterviewer {
     private kb: KnowledgeBase,
   ) {}
 
-  // ============ init(4.1.2) ============
+  // ============ init(4.1.2,创建秒回版) ============
 
-  async init(input: InitInput): Promise<{ state: InterviewState; background: string }> {
-    const rubric = await this.generateRubric(input);
+  // 同步占位初始化:rubric 先用岗位默认卡占位,背景为空,不调 LLM。
+  // 定制评分卡 + 背景检索由 init 队列后台补全(finalizeInit,见 init-queue.ts),
+  // 首题固定、用户作答前有充足时间窗;即使未完成,默认卡也是合法状态。
+  init(input: InitInput): { state: InterviewState; background: string } {
     const directions = this.buildDirections(input);
-    const background = await this.searchSessionContext(input);
 
     const state: InterviewState = {
       config: {
@@ -85,7 +86,7 @@ export class ReplanningInterviewer {
         persona: input.persona ?? '',
         carry_review: input.carryReview ?? false,
       },
-      rubric,
+      rubric: defaultRubric(input.role),
       directions,
       difficulty: 0,
       question_counts: [{ followups: 0, guides: 0 }],
@@ -93,7 +94,17 @@ export class ReplanningInterviewer {
       tags: [],
       status: 'in_progress',
     };
-    return { state, background };
+    return { state, background: '' };
+  }
+
+  // 后台补全(init 队列 worker 调用):定制评分卡(LLM,失败内部兜底默认卡)
+  // + 背景检索并行执行;创建时 init() 只返回占位,最终值由此写入。
+  async finalizeInit(input: InitInput): Promise<{ rubric: RubricItem[]; background: string }> {
+    const [rubric, background] = await Promise.all([
+      this.generateRubric(input),
+      this.searchSessionContext(input),
+    ]);
+    return { rubric, background };
   }
 
   // 评分卡生成(1 次 LLM 调用,会话内固定;校验归一化 + 岗位默认兜底,4.1.2)

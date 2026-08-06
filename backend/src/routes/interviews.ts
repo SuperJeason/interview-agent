@@ -13,6 +13,7 @@ import type { KnowledgeBase } from '../services/knowledge.js';
 import type { RedisService } from '../services/redis.js';
 import { ReplanningInterviewer, type QuestionCounters, type StepEvent } from '../services/interview-agent.js';
 import type { DebriefQueueService } from '../services/debrief-queue.js';
+import type { InterviewInitQueueService } from '../services/init-queue.js';
 import { interviewStateSchema, reportJsonSchema, type InterviewState } from '../types.js';
 import { authMiddleware, type AppEnv } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth.js';
@@ -42,6 +43,7 @@ export function createInterviewsRouter(
   auth: AuthService,
   redis: RedisService,
   debriefQueue: DebriefQueueService,
+  initQueue: InterviewInitQueueService,
 ): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
   router.use('*', authMiddleware(auth));
@@ -79,7 +81,9 @@ export function createInterviewsRouter(
         }
       }
 
-      const { state, background } = await interviewer.init({
+      // 同步占位初始化(秒回):rubric=岗位默认卡,directions 本地算好,背景空。
+      // 定制评分卡 + 背景检索由 init 队列后台补全,首次作答前通常已就绪。
+      const { state, background } = interviewer.init({
         userId,
         resumeId: body.data.resume_id,
         resumeStructured,
@@ -109,7 +113,9 @@ export function createInterviewsRouter(
         })
         .returning({ id: interviews.id, version: interviews.version });
       if (!row) throw new Error('面试创建失败');
-      return c.json({ id: row.id, first_question: firstQuestion, state, background_used: background.length > 0 }, 201);
+      // 后台补全(评分卡定制 + 背景检索);失败不阻塞,默认卡即合法状态
+      await initQueue.enqueue(row.id, userId);
+      return c.json({ id: row.id, first_question: firstQuestion, state, background_used: false }, 201);
     } catch (e) {
       await redis.decr(`active_interviews:${userId}`);
       throw e;
