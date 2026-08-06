@@ -48,7 +48,7 @@ describe.skipIf(!hasLlm)('evaluate golden set 回归(工程决策 7)', () => {
 
   for (const g of evaluateGoldenSet) {
     it(`${g.id} — ${g.description}`, { timeout: 60000 }, async () => {
-      const res = await llm!.jsonCall({
+      const res = await llm!.streamJsonOnce({
         system,
         user: buildEvaluatePrompt({ rubric, direction: g.direction, question: g.question, answer: g.answer, guide: g.guide, initialAnswer: g.initialAnswer, context: g.context }),
         schema: answerEvalSchema,

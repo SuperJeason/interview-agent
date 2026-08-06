@@ -48,6 +48,36 @@ export const agentDecisionSchema = z.object({
 });
 export type AgentDecision = z.infer<typeof agentDecisionSchema>;
 
+// ============ 面试官动作工具契约(多工具 agent 形态,4.1.3) ============
+// 模型的「动作」= 调用哪个工具:出题/追问/引导/终止对话都是独立的工具调用,
+// 不再是 agentDecision 里的 action 字段值。网关按工具名路由 + 分工具校验。
+
+// 公共参数:方向更新 / 难度档位 / 上下文引用标注 / 理由(可审计)
+const agentToolBase = {
+  directions: z.array(z.string()),
+  difficulty_delta: z.union([z.literal(-1), z.literal(0), z.literal(1)]).default(0),
+  used_context: z.boolean().default(false),
+  reason: z.string(),
+} as const;
+
+// 出题/追问:question 为题目全文(增量流式推送的前端渲染字段)
+export const askQuestionToolSchema = z.object({
+  question: z.string(),
+  ...agentToolBase,
+});
+
+// 引导:不换题,给用户提示帮助继续回答本题
+export const giveGuidanceToolSchema = z.object({
+  guidance: guidanceSchema,
+  ...agentToolBase,
+});
+
+// 终止对话:closing_message 为面向用户的收尾语(1-2 句)
+export const finishInterviewToolSchema = z.object({
+  closing_message: z.string(),
+  ...agentToolBase,
+});
+
 export const roundSchema = z.object({
   question: z.string(),
   answer: z.string(),

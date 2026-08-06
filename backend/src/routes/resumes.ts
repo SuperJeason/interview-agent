@@ -155,6 +155,8 @@ export function createResumesRouter(cfg: AppConfig, llm: LLMGateway, auth: AuthS
           trace: { userId, resumeId: id },
           onProgress: (p: ReviewProgress) =>
             stream.writeSSE({ event: 'progress', data: JSON.stringify(p) }),
+          // 结构化调用增量(流式化):透传为 SSE delta,前端实时渲染
+          onDelta: (d) => stream.writeSSE({ event: 'delta', data: JSON.stringify(d) }),
         });
       } catch (e) {
         error = e instanceof Error ? e.message : String(e);

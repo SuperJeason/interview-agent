@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { JsonIncrementalParser, estimateTokens } from '../src/streaming.js';
+import { JsonIncrementalParser, MultiToolStreamParser, estimateTokens } from '../src/streaming.js';
 
 describe('JsonIncrementalParser', () => {
   it('逐块喂入流式 JSON,提取注册字段增量', () => {
@@ -57,6 +57,54 @@ describe('JsonIncrementalParser', () => {
     const parser = new JsonIncrementalParser([]);
     const events = parser.feed('{"next_question": "hi", "action": "finish"}');
     expect(events.filter((e) => e.type === 'delta')).toHaveLength(0);
+  });
+});
+
+describe('MultiToolStreamParser(多工具流式解析)', () => {
+  it('按 index 独立解析:工具名到齐后增量提取注册字段,complete 携带工具名', () => {
+    const parser = new MultiToolStreamParser({ ask_new_question: ['question'], finish_interview: [] });
+    const events: string[] = [];
+    // index 0:ask_new_question 参数分片(名称先到)
+    for (const ev of parser.feed(0, 'ask_new_question', '{"question":"讲讲')) {
+      if (ev.type === 'delta') events.push(`0:${ev.tool}:${ev.path}=${ev.value}`);
+    }
+    expect(events).toEqual([]); // 字符串未闭合,不产生 delta
+    for (const ev of parser.feed(0, undefined, 'Redis 持久化"}')) {
+      if (ev.type === 'delta') events.push(`0:${ev.tool}:${ev.path}=${ev.value}`);
+      if (ev.type === 'complete') events.push(`0:complete:${ev.tool}`);
+    }
+    expect(events).toEqual(['0:ask_new_question:question=讲讲Redis 持久化', '0:complete:ask_new_question']);
+  });
+
+  it('名称未知前到达的参数分片先暂存,名称到齐后一并解析', () => {
+    const parser = new MultiToolStreamParser({ emit_json: ['text'] });
+    const out: string[] = [];
+    for (const ev of parser.feed(0, undefined, '{"text":"hello"}')) out.push(ev.type); // 名称未知:暂存,无输出
+    expect(out).toEqual([]);
+    for (const ev of parser.feed(0, 'emit_json', '')) {
+      if (ev.type === 'delta') out.push(`delta:${ev.value}`);
+      if (ev.type === 'complete') out.push(`complete:${ev.tool}`);
+    }
+    expect(out).toEqual(['delta:hello', 'complete:emit_json']);
+  });
+
+  it('多个工具调用互不干扰,各自 complete 一次', () => {
+    const parser = new MultiToolStreamParser({ ask_new_question: ['question'], finish_interview: ['closing_message'] });
+    const comp: string[] = [];
+    for (const ev of parser.feed(0, 'ask_new_question', '{"question":"Q1","reason":"r"}')) {
+      if (ev.type === 'complete') comp.push(`0:${ev.tool}`);
+    }
+    for (const ev of parser.feed(1, 'finish_interview', '{"closing_message":"结束","reason":"r"}')) {
+      if (ev.type === 'delta') comp.push(`1:${ev.tool}:${ev.path}`);
+      if (ev.type === 'complete') comp.push(`1:${ev.tool}`);
+    }
+    expect(comp).toEqual(['0:ask_new_question', '1:finish_interview:closing_message', '1:finish_interview']);
+  });
+
+  it('done 后的多余分片被忽略', () => {
+    const parser = new MultiToolStreamParser({});
+    for (const ev of parser.feed(0, 't', '{}')) expect(ev.type).toBe('complete');
+    expect(parser.feed(0, 't', 'more')).toEqual([]);
   });
 });
 

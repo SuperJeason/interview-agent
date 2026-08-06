@@ -51,6 +51,27 @@ export interface StreamJsonOptions<S extends z.ZodType> extends JsonCallOptions<
   deltaPaths?: string[]; // 需要增量推送的顶层字符串字段
 }
 
+/** 工具契约:名称 + 描述 + zod 参数 schema(deltaPaths 为需要增量推送的顶层字符串字段) */
+export interface ToolContract<S extends z.ZodType = z.ZodType> {
+  name: string;
+  description: string;
+  schema: S;
+  deltaPaths?: string[];
+}
+
+/** 多工具流式调用:模型在 tools 中自选一个调用(tool_choice auto),参数增量流式推送 */
+export interface StreamToolsOptions {
+  system: string;
+  user?: string;
+  messages?: ChatMessage[];
+  tools: ToolContract[];
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+  trace?: CallTrace;
+  signal?: AbortSignal;
+}
+
 export interface JsonResult<T> {
   data: T;
   provider: string;
@@ -94,13 +115,20 @@ export interface ActionModelPolicy {
 /**
  * LLM 网关顶层接口:业务代码只 import 这个接口,不感知具体实现与 provider 协议。
  * 实现由 createLLMGateway() 按配置动态组装;新增实现/协议不影响调用方。
- * 结构化调用(jsonCall/streamJson)通过原生 tool calling 完成:zod schema → 工具参数契约,
- * 强制 tool_choice,模型以工具调用返回参数 JSON,网关校验后回灌重试。
+ * 结构化调用(jsonCall/streamJson/streamTools)通过原生 tool calling 完成:zod schema → 工具参数契约,
+ * jsonCall/streamJson 为单工具强制,streamTools 为多工具自选(auto);网关校验后回灌重试。
  */
 export interface LLMGateway {
   readonly providerCount: number;
   jsonCall<S extends z.ZodType>(opts: JsonCallOptions<S>): Promise<JsonResult<z.infer<S>>>;
   streamJson<S extends z.ZodType>(opts: StreamJsonOptions<S>): AsyncGenerator<StreamEvent>;
+  /** 多工具流式:模型自选工具;complete 事件携带 tool 名 + provider/model */
+  streamTools(opts: StreamToolsOptions): AsyncGenerator<StreamEvent>;
+  /** streamJson 便捷封装:收集 complete 返回最终数据;onDelta 可选转发增量(工具名/path/值) */
+  streamJsonOnce<S extends z.ZodType>(
+    opts: StreamJsonOptions<S>,
+    onDelta?: (tool: string | undefined, path: string, value: string) => void,
+  ): Promise<JsonResult<z.infer<S>>>;
   streamText(
     opts: Omit<JsonCallOptions<z.ZodType>, 'schema'> & { system: string },
     onReasoning?: (text: string) => void,
@@ -108,11 +136,18 @@ export interface LLMGateway {
 }
 
 
+export interface AdapterToolDef {
+  name: string;
+  description: string;
+  parameters: unknown; // JSON Schema(zod → draft-07,全内联)
+}
+
 export interface AdapterCommonInput {
   system: string; // 已含 zod 回灌错误(协议无关);不再内嵌 JSON Schema
   messages: ChatMessage[]; // 不含 system 角色
   sampling: { temperature: number; maxTokens?: number };
-  tool?: { name: string; description: string; parameters: unknown }; // 原生工具调用契约(zod schema → JSON Schema)
+  tools?: AdapterToolDef[]; // 原生工具调用契约(zod schema → JSON Schema);缺省 = 纯文本
+  toolChoice?: string | 'auto'; // 强制调用的工具名;'auto' = 模型自选;undefined = 纯文本
 }
 
 export interface ApiAdapter {
@@ -121,6 +156,11 @@ export interface ApiAdapter {
   buildBody(provider: ProviderConfig, model: string, common: AdapterCommonInput, stream: boolean): Record<string, unknown>;
   /** 非流式响应 → 工具调用参数 JSON 文本(null = 缺调用,由公共层报错) */
   extractToolCall(data: unknown): { name: string; arguments: string } | null;
-  /** 流式 SSE 单行 → 增量(正文/思考/工具参数);无法识别返回 undefined */
-  parseStreamLine(line: string): { content?: string; reasoning?: string; toolName?: string; toolArguments?: string } | undefined;
+  /**
+   * 流式 SSE 单行 → 增量。多工具:toolDeltas 携带每个工具调用的 index(openai tool_calls[].index /
+   * anthropic content_block index);name 只在调用开始的分片出现。无法识别返回 undefined。
+   */
+  parseStreamLine(line: string):
+    | { content?: string; reasoning?: string; toolDeltas?: Array<{ index: number; name?: string; args?: string }> }
+    | undefined;
 }

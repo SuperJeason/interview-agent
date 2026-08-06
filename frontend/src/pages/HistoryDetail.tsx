@@ -127,6 +127,12 @@ export default function HistoryDetail() {
           <p className="text-sm text-muted-foreground">
             {debrief.progress ? `正在生成复盘报告:${debrief.progress.label} ${debrief.progress.percent}%` : '正在后台生成复盘报告…'}
           </p>
+          {/* 流式增量:逐题点评/建议实时滚动(来自复盘结构化调用的流式解析) */}
+          {debrief.progress?.live && (
+            <p className="mx-auto mt-2 max-h-24 max-w-md overflow-hidden text-left text-xs leading-relaxed text-muted-foreground/70">
+              {debrief.progress.live}
+            </p>
+          )}
           <div className="mt-3 flex items-center justify-center gap-2 text-primary">
             <Loader2 className="size-4 animate-spin" />
             <span className="text-xs">后台生成中,可稍后回来查看</span>

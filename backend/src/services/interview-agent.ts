@@ -10,9 +10,12 @@ import type { KnowledgeBase, RetrievedChunk } from './knowledge.js';
 import type { RedisService } from './redis.js';
 import { loadPrompt, loadInterviewerPersona } from '../prompts.js';
 import { estimateTokens } from '../streaming.js';
+import type { ToolContract } from './llm/types.js';
 import {
-  agentDecisionSchema,
   answerEvalSchema,
+  askQuestionToolSchema,
+  finishInterviewToolSchema,
+  giveGuidanceToolSchema,
   rubricItemSchema,
   type AgentDecision,
   type AnswerEval,
@@ -21,6 +24,65 @@ import {
   type InterviewState,
   type RubricItem,
 } from '../types.js';
+
+// 面试官动作工具集(4.1.3 多工具 agent 形态):动作 = 调用哪个工具。
+// finish_interview(终止对话)是独立工具调用,不再是 agentDecision.action 字段值。
+// question 字段增量流式推送(deltaPaths),其余字段 complete 时一并落位。
+export const DECIDE_TOOLS: ToolContract[] = [
+  {
+    name: 'ask_new_question',
+    description: '结束当前话题,出下一道新题(换考察方向 / 本题已充分考察时用;绝大多数轮次的选择)。',
+    schema: askQuestionToolSchema,
+    deltaPaths: ['question'],
+  },
+  {
+    name: 'ask_followup',
+    description: '不换题,就当前这道题继续追问细节(每题最多 1 次,超出由代码强制换题)。',
+    schema: askQuestionToolSchema,
+    deltaPaths: ['question'],
+  },
+  {
+    name: 'give_guidance',
+    description: '不换题,用户卡壳或答偏时给一个引导提示,帮助其继续回答本题(每题最多 1 次,超出由代码强制换题)。',
+    schema: giveGuidanceToolSchema,
+  },
+  {
+    name: 'finish_interview',
+    description: '终止对话,结束整场面试并进入复盘。仅在考察目标已基本覆盖 / 轮数已接近上限 / 用户明显无法继续时调用;closing_message 写 1-2 句面向用户的收尾语。',
+    schema: finishInterviewToolSchema,
+  },
+];
+
+// 工具调用 → 内部统一决策结构(下游安全网/状态机不变)
+export function toolCallToDecision(tool: string | undefined, data: unknown): AgentDecision {
+  const d = data as {
+    question?: string;
+    guidance?: Guidance;
+    closing_message?: string;
+    directions: string[];
+    difficulty_delta?: -1 | 0 | 1;
+    used_context?: boolean;
+    reason: string;
+  };
+  const base = {
+    directions: d.directions,
+    difficulty_delta: d.difficulty_delta ?? 0,
+    used_context: d.used_context ?? false,
+    reason: d.reason,
+  };
+  switch (tool) {
+    case 'ask_new_question':
+      return { ...base, action: 'new_question', next_question: d.question ?? '', guidance: null, closing_message: null };
+    case 'ask_followup':
+      return { ...base, action: 'followup', next_question: d.question ?? '', guidance: null, closing_message: null };
+    case 'give_guidance':
+      return { ...base, action: 'guide', guidance: d.guidance ?? null, next_question: null, closing_message: null };
+    case 'finish_interview':
+      return { ...base, action: 'finish', guidance: null, next_question: null, closing_message: d.closing_message ?? '' };
+    default:
+      throw new Error(`未知工具调用: ${String(tool)}`);
+  }
+}
 
 // 每题计数(代码安全网 4.1.5)
 export interface QuestionCounters {
@@ -121,20 +183,20 @@ export class ReplanningInterviewer {
     if (cached) {
       try {
         const parsed = rubricListSchema.safeParse(JSON.parse(cached));
-        if (parsed.success) return parsed.data;
+        if (parsed.success) return parsed.data.items;
       } catch {
         /* 缓存损坏,走冷生成 */
       }
     }
     const items = await this.generateRubricCold(input);
-    if (items) await this.redis.set(key, JSON.stringify(items), RUBRIC_CACHE_TTL);
+    if (items) await this.redis.set(key, JSON.stringify({ items }), RUBRIC_CACHE_TTL);
     return items ?? defaultRubric(input.role);
   }
 
   // 冷生成:LLM 调用,失败返回 null(由调用方决定兜底/缓存策略)
   private async generateRubricCold(input: InitInput): Promise<RubricItem[] | null> {
     try {
-      const res = await this.llm.jsonCall({
+      const res = await this.llm.streamJsonOnce({
         system: loadPrompt('rubric.md'),
         user: [
           `岗位: ${input.role}`,
@@ -146,7 +208,7 @@ export class ReplanningInterviewer {
         temperature: 0.3,
         trace: { action: 'rubric_generate', userId: input.userId },
       });
-      const items = res.data;
+      const items = res.data.items;
       const sum = items.reduce((acc, i) => acc + i.weight, 0);
       if (sum <= 0) throw new Error('权重和无效');
       return items.map((i) => ({ ...i, weight: Math.round((i.weight / sum) * 1000) / 1000 }));
@@ -276,14 +338,14 @@ export class ReplanningInterviewer {
     const { state, latestAnswer } = opts;
     const round = state.rounds[opts.counters.roundIndex];
     try {
-      const res = await this.llm.jsonCall({
+      const res = await this.llm.streamJsonOnce({
         system: loadPrompt('evaluator.md'),
-        user: [
-          '【评分卡】', JSON.stringify(state.rubric),
-          '【考察点】', state.directions[0] ?? state.config.role,
-          '【题目】', round?.question ?? '',
-          '【回答】', `<untrusted>\n${latestAnswer.slice(0, 4000)}\n</untrusted>`,
-        ].join('\n'),
+        user: buildEvaluatePrompt({
+          rubric: state.rubric,
+          direction: state.directions[0] ?? state.config.role,
+          question: round?.question ?? '',
+          answer: latestAnswer,
+        }),
         schema: answerEvalSchema,
         temperature: 0.2,
         trace: { ...opts.trace, action: 'evaluate' },
@@ -348,8 +410,12 @@ export class ReplanningInterviewer {
       'used_context 如实标注本轮是否实际引用了参考资料。',
       '',
       '## 任务',
-      '通过工具调用输出 AgentDecision(工具参数契约即 schema,必须严格符合),reason 必须可审计。',
-      'action=finish 时,closing_message 写 1-2 句面向用户的收尾语(告知面试结束、复盘报告即将生成);其余 action 置 null。',
+      '你是面试官 Agent。根据当前轮次情况,从以下工具中选择且只选择 ONE 个调用(每轮只调用一次,参数必须严格符合所选工具的参数契约):',
+      '- ask_new_question: 出下一道新题(绝大多数轮次的选择;question 写完整题目)',
+      '- ask_followup: 就本题继续追问(每题最多 1 次)',
+      '- give_guidance: 本题卡壳时给引导提示,不换题(每题最多 1 次)',
+      '- finish_interview: 终止对话、结束整场面试(考察目标已覆盖 / 轮数已足 / 用户明显无法继续时);closing_message 写 1-2 句面向用户的收尾语(告知面试结束、复盘报告即将生成)',
+      'reason 必须可审计(为什么是这个动作)。',
     ].join('\n');
 
     const user = [
@@ -371,11 +437,10 @@ export class ReplanningInterviewer {
     ].join('\n');
 
     let reasoningBuf = '';
-    for await (const ev of this.llm.streamJson({
+    for await (const ev of this.llm.streamTools({
       system,
       user,
-      schema: agentDecisionSchema,
-      deltaPaths: ['next_question'], // 只增量推送题目(4.1.9 question_delta);reason 走 complete
+      tools: DECIDE_TOOLS,
       temperature: 0.4,
       trace: { ...opts.trace, action: 'decide' },
       signal: opts.signal,
@@ -384,9 +449,11 @@ export class ReplanningInterviewer {
         reasoningBuf += ev.text;
         yield { type: 'thinking', text: ev.text };
       } else if (ev.type === 'delta') {
+        // 工具参数增量(ask_* 的 question 字段)→ question_delta 打字机
         yield { type: 'delta', path: ev.path, value: ev.value };
       } else {
-        yield { type: 'complete', data: ev.data, reasoning: reasoningBuf };
+        // 工具调用完成(哪个工具 = 哪个动作):校验已在网关按工具 schema 完成
+        yield { type: 'complete', data: toolCallToDecision(ev.tool, ev.data), reasoning: reasoningBuf };
       }
     }
   }
@@ -423,10 +490,34 @@ export function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
 }
 
+// 评估提示词(共享:interview-agent.evaluate 与 golden 回归共用,改动必须同步回归)
+export function buildEvaluatePrompt(args: {
+  rubric: RubricItem[];
+  direction: string;
+  question: string;
+  answer: string;
+  guide?: string; // 引导提示(引导后重答的轮次)
+  initialAnswer?: string; // 初次回答(重答时对比)
+  context?: string; // 参考资料(轮级检索命中)
+}): string {
+  return [
+    '【评分卡】', JSON.stringify(args.rubric),
+    '【考察点】', args.direction,
+    '【题目】', args.question,
+    args.guide ? `【引导提示】${args.guide}` : '',
+    args.initialAnswer ? `【初次回答】${args.initialAnswer}` : '',
+    args.context ? `【参考资料】${args.context}` : '',
+    '【回答】', `<untrusted>\n${args.answer.slice(0, 4000)}\n</untrusted>`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 // ============ 内部工具 ============
 
 const RUBRIC_CACHE_TTL = 7 * 24 * 3600; // 评分卡缓存:7 天(同岗位+JD 复用)
-const rubricListSchema = z.array(rubricItemSchema).min(3).max(8);
+// 顶层必须是 object(工具参数契约要求 type:object,数组需包一层)
+const rubricListSchema = z.object({ items: z.array(rubricItemSchema).min(3).max(8) });
 
 // 缓存 key:role + level + JD(截断 800 与生成时一致;压缩空白 + 中文间去空格,同内容不同排版可命中)
 export function rubricCacheKey(input: InitInput): string {

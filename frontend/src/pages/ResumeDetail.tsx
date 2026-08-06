@@ -25,6 +25,7 @@ export default function ResumeDetail() {
   const [review, setReview] = useState<ResumeReview | null>(null)
   const [progress, setProgress] = useState(0)
   const [progressLabel, setProgressLabel] = useState('')
+  const [liveDelta, setLiveDelta] = useState('') // 流式增量(结构化调用实时渲染)
   const [busy, setBusy] = useState(false)
   const [compare, setCompare] = useState<ReviewCompare | null>(null)
 
@@ -67,6 +68,7 @@ export default function ResumeDetail() {
     if (!id) return
     setBusy(true)
     setProgress(0)
+    setLiveDelta('')
     setCompare(null)
     try {
       await ssePost(
@@ -76,6 +78,10 @@ export default function ResumeDetail() {
           progress: (p) => {
             setProgress(p.percent)
             setProgressLabel(p.label)
+          },
+          // 流式增量:顶层字符串字段(如 JD 职级信号/匹配建议)实时追加展示
+          delta: (d) => {
+            setLiveDelta((prev) => (prev + (d.value ?? '')).slice(-500))
           },
           done: (r) => {
             setReview(r)
@@ -89,6 +95,7 @@ export default function ResumeDetail() {
     } finally {
       setBusy(false)
       setProgressLabel('')
+      setLiveDelta('')
     }
   }
 
@@ -118,11 +125,16 @@ export default function ResumeDetail() {
         <div className="mx-auto flex max-w-3xl flex-col gap-4 p-4 md:p-6">
           {/* 诊断进度 */}
           {busy && (
-            <div className="paper-card animate-in-up flex items-center gap-4 p-5">
-              <Progress value={progress} className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted [&>div]:bg-primary" />
-              <span className="tnum shrink-0 text-xs text-muted-foreground">
-                {progressLabel} {progress}%
-              </span>
+            <div className="paper-card animate-in-up flex flex-col gap-2 p-5">
+              <div className="flex items-center gap-4">
+                <Progress value={progress} className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted [&>div]:bg-primary" />
+                <span className="tnum shrink-0 text-xs text-muted-foreground">
+                  {progressLabel} {progress}%
+                </span>
+              </div>
+              {liveDelta && (
+                <p className="line-clamp-3 text-xs leading-relaxed text-muted-foreground/80">{liveDelta}</p>
+              )}
             </div>
           )}
 

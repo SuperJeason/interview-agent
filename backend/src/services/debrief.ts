@@ -1,8 +1,10 @@
 // 复盘 pipeline(设计 4.5):标签聚合 → 逐题复盘(4 并发)→ 汇总复盘 → ReportJson
 // 每轮 evaluate() 封存的 AnswerEval 的唯一消费方;只吃结构化中间结果,不吃全文对话。
+// 结构化调用全部流式化:增量文本聚合进 progress.live(前端轮询状态时实时渲染)。
 import { z } from 'zod';
 import type { AppConfig } from '../config.js';
 import type { LLMGateway, CallTrace } from './llm.js';
+import type { StreamJsonOptions } from './llm/types.js';
 import { loadPrompt } from '../prompts.js';
 import {
   reportJsonSchema,
@@ -18,6 +20,7 @@ export interface DebriefProgress {
   total: number;
   label: string;
   percent: number;
+  live?: string; // 流式增量聚合文本(实时渲染,截断保护)
 }
 
 export type DebriefProgressFn = (p: DebriefProgress) => void | Promise<void>;
@@ -36,6 +39,8 @@ const questionReviewSchema = z.object({
   reference_answer: z.string(),
 });
 
+const LIVE_CAP = 3000; // progress.live 截断上限(字符)
+
 export class Debrief {
   constructor(
     private cfg: AppConfig,
@@ -44,10 +49,24 @@ export class Debrief {
 
   async run(input: DebriefInput): Promise<ReportJson> {
     const { state } = input;
+    let live = ''; // 本次复盘的流式增量聚合(所有调用共享,截断保护)
+    let curStep = 1;
+    let curLabel = '';
     const progress = async (step: number, label: string) => {
-      await input.onProgress?.({ step, total: 3, label, percent: Math.round((step / 3) * 100) });
+      curStep = step;
+      curLabel = label;
+      await input.onProgress?.({ step, total: 3, label, percent: Math.round((step / 3) * 100), live });
     };
     const trace = { ...input.trace, action: 'debrief' };
+    // 流式封装:结构化调用统一走 streamJsonOnce;增量文本聚合进 live,随进度上报(前端轮询实时渲染)
+    const structured = <S extends z.ZodType>(opts: StreamJsonOptions<S>) =>
+      this.llm.streamJsonOnce(
+        (opts.trace ? opts : { ...opts, trace }) as StreamJsonOptions<S>,
+        (_tool, _path, value) => {
+          live = (live + value).slice(-LIVE_CAP);
+          void input.onProgress?.({ step: curStep, total: 3, label: curLabel, percent: Math.round((curStep / 3) * 100), live });
+        },
+      );
 
     // ① 标签聚合(强调信号,4.5:频次 + 轮次引用)
     const signalText = aggregateTags(state.tags);
@@ -64,7 +83,7 @@ export class Debrief {
       };
       if (!evalRec) return { ...unit, comment: '本轮未评估(跳过/空回答)', improvement: '', reference_answer: '' };
       try {
-        const res = await this.llm.jsonCall({
+        const res = await structured({
           system: loadPrompt('debrief.md'),
           user: [
             '【任务:逐题复盘】针对这一题的对话,给出点评、改进建议与参考回答。',
@@ -76,6 +95,7 @@ export class Debrief {
           schema: questionReviewSchema,
           temperature: 0.3,
           trace: { ...trace, section: `round${i + 1}` },
+          deltaPaths: ['comment', 'improvement', 'reference_answer'], // 实时可见:点评/建议/参考回答
         });
         return { ...unit, comment: res.data.comment, improvement: res.data.improvement, reference_answer: res.data.reference_answer };
       } catch (e) {
@@ -86,7 +106,7 @@ export class Debrief {
 
     // ③ 汇总复盘(1 次调用,只吃结构化中间结果)
     await progress(2, '汇总复盘');
-    const res = await this.llm.jsonCall({
+    const res = await structured({
       system: loadPrompt('debrief.md'),
       user: [
         '【强调信号】(标签聚合,放在最前,聚焦高频/高严重度):',
@@ -114,7 +134,7 @@ export class Debrief {
       ].join('\n'),
       schema: reportJsonSchema,
       temperature: 0.3,
-      trace,
+      deltaPaths: ['resume_feedback'], // 简历建议增量(实时可见)
     });
     await progress(3, '完成');
     return res.data;

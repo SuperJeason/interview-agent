@@ -60,7 +60,7 @@ export async function parseResume(
   rawText: string,
   opts: { trace?: Record<string, string> } = {},
 ): Promise<ResumeSections> {
-  const res = await llm.jsonCall({
+  const res = await llm.streamJsonOnce({
     system: loadPrompt('resume_reviewer.md'),
     user: [
       '【任务:解析简历】从以下简历文本中抽取结构化分节信息。',

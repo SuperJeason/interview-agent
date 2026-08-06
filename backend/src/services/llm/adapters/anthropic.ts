@@ -1,5 +1,5 @@
 // Anthropic Messages 协议适配器(/v1/messages):策略实现之二
-// 结构化输出走原生 tool calling:tools 单函数 + 强制 tool_choice;流式参数增量走 input_json_delta
+// 结构化输出走原生 tool calling:tools 数组 + tool_choice auto(思考模式不支持强制,缺省即 auto);流式参数增量走 input_json_delta
 import type { ApiAdapter, ChatMessage, ProviderConfig } from '../types.js';
 
 export const anthropicMessagesAdapter: ApiAdapter = {
@@ -18,15 +18,14 @@ export const anthropicMessagesAdapter: ApiAdapter = {
       temperature: common.sampling.temperature,
       stream,
     };
-    if (common.tool) {
-      body.tools = [
-        {
-          name: common.tool.name,
-          description: common.tool.description,
-          input_schema: common.tool.parameters, // 参数契约 = JSON Schema
-        },
-      ];
-      body.tool_choice = { type: 'tool', name: common.tool.name };
+    if (common.tools?.length) {
+      body.tools = common.tools.map((t) => ({
+        name: t.name,
+        description: t.description,
+        input_schema: t.parameters, // 参数契约 = JSON Schema
+      }));
+      // 强制 tool_choice 与 extended thinking 互斥,统一省略(默认 auto);具名时仍可显式强制
+      if (common.toolChoice && common.toolChoice !== 'auto') body.tool_choice = { type: 'tool', name: common.toolChoice };
     }
     return body;
   },
@@ -43,10 +42,12 @@ export const anthropicMessagesAdapter: ApiAdapter = {
     if (!payload || payload === '[DONE]') return undefined;
     try {
       const obj = JSON.parse(payload) as any;
-      // 工具调用开始:content_block 携带 name(input 初始为 {}),透传工具名
+      // 工具调用开始:content_block 携带 name(input 初始为 {}),index 对应内容块序号
       if (obj?.type === 'content_block_start') {
         const cb = obj?.content_block;
-        if (cb?.type === 'tool_use' && typeof cb.name === 'string' && cb.name) return { toolName: cb.name };
+        if (cb?.type === 'tool_use' && typeof cb.name === 'string' && cb.name) {
+          return { toolDeltas: [{ index: (obj?.index as number) ?? 0, name: cb.name }] };
+        }
         return undefined;
       }
       if (obj?.type !== 'content_block_delta') return undefined;
@@ -54,9 +55,9 @@ export const anthropicMessagesAdapter: ApiAdapter = {
       if (!d) return undefined;
       if (d.type === 'text_delta' && typeof d.text === 'string') return { content: d.text };
       if (d.type === 'thinking_delta' && typeof d.thinking === 'string') return { reasoning: d.thinking };
-      // 工具参数增量:partial_json 为参数 JSON 文本片段(公共层喂增量解析器)
+      // 工具参数增量:partial_json 为参数 JSON 文本片段(公共层按 index 喂增量解析器)
       if (d.type === 'input_json_delta' && typeof d.partial_json === 'string' && d.partial_json.length > 0) {
-        return { toolArguments: d.partial_json };
+        return { toolDeltas: [{ index: (obj?.index as number) ?? 0, args: d.partial_json }] };
       }
       return undefined;
     } catch {

@@ -1,11 +1,12 @@
 // SSE 工具 + 增量 JSON 解析器(设计 4.1.9,参考 pi-ai partial parsing 思路自研)
 // 用途:decide() 流式输出 AgentDecision 时,实时提取 next_question 等顶层字符串字段,
 //       以 question_delta 事件推送,前端零 JSON 解析成本。
+// 多工具形态(streamTools):每个工具调用按 index 独立缓冲/解析,事件带 tool 名。
 
 export type StreamEvent =
-  | { type: 'delta'; path: string; value: string }
+  | { type: 'delta'; tool?: string; path: string; value: string } // 单工具模式 tool 缺省
   | { type: 'reasoning'; text: string } // 思考过程增量(reasoning_content,open-webui 式折叠块展示)
-  | { type: 'complete'; data: unknown };
+  | { type: 'complete'; tool?: string; data: unknown; provider?: string; model?: string };
 
 export class JsonIncrementalParser {
   private buf = '';
@@ -106,6 +107,43 @@ export class JsonIncrementalParser {
 
 function isSpace(c: string): boolean {
   return c === ' ' || c === '\t' || c === '\n' || c === '\r';
+}
+
+// 多工具流式解析器(streamTools 用):同一响应里可能有多个工具调用(SSE 按 index 区分),
+// 每个 index 一个独立 JsonIncrementalParser。工具名在首个分片到达(OpenAI tool_calls[].function.name
+// / Anthropic content_block_start),参数分片在名称之后到达——名称未知前先暂存 pending。
+// deltaPaths 按工具名注册(只对顶层字符串字段产生 delta);complete 事件携带工具名供调用方路由。
+export class MultiToolStreamParser {
+  private calls = new Map<number, { tool?: string; parser: JsonIncrementalParser | null; pending: string }>();
+  private done = new Set<number>();
+
+  constructor(private pathsByTool: Record<string, string[]> = {}) {}
+
+  feed(index: number, name: string | undefined, fragment: string): StreamEvent[] {
+    if (this.done.has(index)) return [];
+    let call = this.calls.get(index);
+    if (!call) {
+      call = { parser: null, pending: '' };
+      this.calls.set(index, call);
+    }
+    if (name) call.tool = name;
+    if (fragment) call.pending += fragment;
+    // 工具名未知或还没有参数分片:继续等(名称到齐后才能注册 deltaPaths 并开始解析)
+    if (!call.tool || !call.pending) return [];
+    if (!call.parser) call.parser = new JsonIncrementalParser(this.pathsByTool[call.tool] ?? []);
+    const chunk = call.pending;
+    call.pending = '';
+    const out: StreamEvent[] = [];
+    for (const ev of call.parser.feed(chunk)) {
+      if (ev.type === 'complete') {
+        this.done.add(index);
+        out.push({ type: 'complete', tool: call.tool, data: ev.data });
+      } else if (ev.type === 'delta') {
+        out.push({ type: 'delta', tool: call.tool, path: ev.path, value: ev.value });
+      }
+    }
+    return out;
+  }
 }
 
 // SSE 事件协议(设计 8 节,answer 接口)

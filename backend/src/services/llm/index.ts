@@ -6,6 +6,7 @@ export { LLMError, LLMTimeoutError } from './types.js';
 export type {
   ActionModelPolicy,
   AdapterCommonInput,
+  AdapterToolDef,
   ApiAdapter,
   CallRecord,
   CallTrace,
@@ -15,4 +16,6 @@ export type {
   ProviderApi,
   ProviderConfig,
   StreamJsonOptions,
+  StreamToolsOptions,
+  ToolContract,
 } from './types.js';

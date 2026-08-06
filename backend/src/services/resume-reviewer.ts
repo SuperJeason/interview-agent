@@ -1,9 +1,11 @@
 // 简历诊断 pipeline(设计 4.2):确定性顺序函数,非 agent
 // ① 解析 → ② JD 分析 → ③ JD 匹配 → ④ 逐节诊断(4 并发,单节失败不阻塞)
 // → ⑤ 硬伤检查 → ⑥ 汇总(只吃结构化中间结果,overall 代码加权)
-// 全程 SSE 进度上报;单节失败重试 1 次,仍失败跳过并标记(不阻塞整体)。
+// 全程 SSE 进度上报 + 结构化调用全部流式化(streamJsonOnce,增量经 onDelta 转发);单节失败重试 1 次,仍失败跳过并标记(不阻塞整体)。
+import { z } from 'zod';
 import type { AppConfig } from '../config.js';
 import type { LLMGateway } from './llm.js';
+import type { StreamJsonOptions } from './llm/types.js';
 import { loadPrompt } from '../prompts.js';
 import {
   jdAnalysisSchema,
@@ -41,10 +43,14 @@ export interface ReviewProgress {
 
 export type ProgressFn = (p: ReviewProgress) => void | Promise<void>;
 
+// 流式增量转发(结构化调用参数里的顶层字符串字段,如 JD 分析的 level_signals / 匹配的 suggestion)
+export type DeltaFn = (d: { tool: string; path: string; value: string }) => void | Promise<void>;
+
 export interface ReviewInput {
   rawText: string;
   jd?: string;
   onProgress?: ProgressFn;
+  onDelta?: DeltaFn;
   trace?: Record<string, string>;
 }
 
@@ -61,10 +67,18 @@ export class ResumeReviewer {
     const trace = { action: 'resume_review', ...input.trace };
     const raw = input.rawText.slice(0, 15000);
     const jd = (input.jd ?? '').slice(0, 8000);
+    // 流式封装:结构化调用统一走 streamJsonOnce;顶层字符串字段增量经 onDelta 转发(供 SSE 实时渲染)
+    const structured = <S extends z.ZodType>(opts: StreamJsonOptions<S>) =>
+      this.llm.streamJsonOnce(
+        (opts.trace ? opts : { ...opts, trace }) as StreamJsonOptions<S>,
+        input.onDelta
+          ? (tool, path, value) => void input.onDelta?.({ tool: tool ?? 'resume_review', path, value })
+          : undefined,
+      );
 
     // ① 解析(失败 = 无法继续,直接抛)
     await progress(1, '解析简历');
-    const parseRes = await this.llm.jsonCall({
+    const parseRes = await structured({
       system: loadPrompt('resume_reviewer.md'),
       user: [
         '【任务:解析简历】从以下简历文本中抽取结构化分节信息,保留原文关键句(供引用)。',
@@ -72,7 +86,6 @@ export class ResumeReviewer {
       ].join('\n'),
       schema: resumeSectionsSchema,
       temperature: 0.1,
-      trace,
     });
     const sections = parseRes.data;
 
@@ -81,12 +94,12 @@ export class ResumeReviewer {
     let jdAnalysis: JdAnalysis | null = null;
     if (jd.trim()) {
       try {
-        const res = await this.llm.jsonCall({
+        const res = await structured({
           system: loadPrompt('resume_reviewer.md'),
           user: ['【任务:JD 分析】提取硬性要求/软性要求/关键词/技术栈/职级信号。', `<untrusted>\n${jd}\n</untrusted>`].join('\n'),
           schema: jdAnalysisSchema,
           temperature: 0.1,
-          trace,
+          deltaPaths: ['level_signals'], // 职级信号增量(实时可读)
         });
         jdAnalysis = res.data;
       } catch (e) {
@@ -99,7 +112,7 @@ export class ResumeReviewer {
     let jdMatch: JdMatch | null = null;
     if (jdAnalysis) {
       try {
-        const res = await this.llm.jsonCall({
+        const res = await structured({
           system: loadPrompt('resume_reviewer.md'),
           user: [
             '【任务:JD 匹配】基于简历结构化信息和 JD 要求,判断关键词命中与语义匹配。',
@@ -108,7 +121,7 @@ export class ResumeReviewer {
           ].join('\n'),
           schema: jdMatchSchema,
           temperature: 0.1,
-          trace,
+          deltaPaths: ['suggestion'], // 建议增量(实时可读)
         });
         jdMatch = res.data;
       } catch (e) {
@@ -123,7 +136,7 @@ export class ResumeReviewer {
       const label = `${unit.kind}[${unit.index}]`;
       let review: SectionReview | null = null;
       try {
-        const res = await this.llm.jsonCall({
+        const res = await structured({
           system: loadPrompt('resume_reviewer.md'),
           user: [
             `【任务:逐节诊断】评估以下${unit.kind}节(第 ${unit.index} 节),对照 JD 要求(如有)与固定评分卡,输出评分与问题清单。`,
@@ -151,7 +164,7 @@ export class ResumeReviewer {
     await progress(5, '硬伤检查');
     let hardErrors: string[] = [];
     try {
-      const res = await this.llm.jsonCall({
+      const res = await structured({
         system: loadPrompt('resume_reviewer.md'),
         user: [
           '【任务:硬伤检查】通读全文,检查:错别字、时间线矛盾、格式问题(乱码/缺标题)、夸大风险(与常识明显不符的表述)。',
@@ -160,7 +173,6 @@ export class ResumeReviewer {
         ].join('\n'),
         schema: hardCheckSchema,
         temperature: 0.1,
-        trace,
       });
       hardErrors = res.data.hard_errors;
     } catch (e) {
@@ -169,7 +181,7 @@ export class ResumeReviewer {
 
     // ⑥ 汇总(只吃结构化中间结果;issues 来自④,overall 代码加权)
     await progress(6, '生成报告');
-    const draftRes = await this.llm.jsonCall({
+    const draftRes = await structured({
       system: loadPrompt('resume_reviewer.md'),
       user: [
         '【任务:汇总报告】基于以下结构化中间结果,按固定评分卡输出 6 维度评分(1-5)、JD 缺口与优先级建议。',
@@ -186,7 +198,6 @@ export class ResumeReviewer {
       ].join('\n'),
       schema: reportDraftSchema,
       temperature: 0.2,
-      trace,
     });
 
     // 代码汇总:overall = Σ(score/5 × weight) × 100;issues 去重排序

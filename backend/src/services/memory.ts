@@ -197,7 +197,7 @@ export class MemoryService {
       '约束:weak_spots ≤15、strengths ≤10、covered_topics ≤200,不得凭空添加新信息。',
     ].join('\n');
     try {
-      const res = await this.llm.jsonCall({
+      const res = await this.llm.streamJsonOnce({
         system,
         user: `<untrusted>\n${JSON.stringify(p)}\n</untrusted>`,
         schema: profileJsonSchema,

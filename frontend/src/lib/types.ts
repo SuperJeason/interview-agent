@@ -115,6 +115,7 @@ export interface DebriefProgress {
   total: number
   label: string
   percent: number
+  live?: string // 流式增量聚合文本(结构化调用实时渲染)
 }
 
 export type DebriefStatus = 'none' | 'queued' | 'running' | 'done' | 'failed'

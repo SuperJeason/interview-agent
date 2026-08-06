@@ -60,11 +60,12 @@ describe('LLMService.jsonCall', () => {
     expect(res.data.action).toBe('new_question');
     expect(res.data.next_question).toContain('Redis');
     expect(res.provider).toBe('deepseek');
-    // 请求体:原生 tool calling(单工具 + 强制 tool_choice),system 不再内嵌 JSON Schema
+    // 请求体:原生 tool calling(单工具 + tool_choice auto,思考模式上游不支持强制——强制会 400),system 不再内嵌 JSON Schema
     const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string);
     expect(body.tools).toHaveLength(1);
     expect(body.tools[0].type).toBe('function');
-    expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'emit_json' } }); // 无 trace.action → 默认工具名
+    expect(body.tool_choice).toBe('auto');
+    expect(body.tools[0].function.name).toBe('emit_json'); // 无 trace.action → 默认工具名
     expect(body.tools[0].function.parameters).toBeDefined(); // 参数契约 = JSON Schema
     expect(body.messages[0].content).not.toContain('JSON Schema');
   });
@@ -158,9 +159,121 @@ describe('LLMService.streamJson', () => {
     }
     expect(deltas).toEqual(['流式出的题']);
     expect((complete as any).next_question).toBe('流式出的题');
-    // 请求体同样走 tools + 强制 tool_choice(无 trace → 默认工具名 emit_json)
+    // 请求体同样走 tools + tool_choice auto(无 trace → 默认工具名 emit_json)
     const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string);
-    expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'emit_json' } });
+    expect(body.tool_choice).toBe('auto');
+  });
+});
+
+// ============ 多工具流式(agent 形态) ============
+
+describe('LLMService.streamTools(多工具 agent 形态)', () => {
+  const askSchema = z.object({
+    question: z.string(),
+    directions: z.array(z.string()),
+    difficulty_delta: z.union([z.literal(-1), z.literal(0), z.literal(1)]).default(0),
+    used_context: z.boolean().default(false),
+    reason: z.string(),
+  });
+  const finishSchema = z.object({
+    closing_message: z.string(),
+    directions: z.array(z.string()),
+    difficulty_delta: z.union([z.literal(-1), z.literal(0), z.literal(1)]).default(0),
+    used_context: z.boolean().default(false),
+    reason: z.string(),
+  });
+
+  it('请求体:多工具 + tool_choice auto;流式按工具增量,complete 携带工具名', async () => {
+    const full = JSON.stringify({ question: '讲下 Redis 持久化', directions: ['缓存'], difficulty_delta: 0, used_context: false, reason: 'r' });
+    const sse = (s: string, name = false) =>
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { ...(name ? { name: 'ask_new_question' } : {}), arguments: s } }] } }] })}\n\n`;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enc = new TextEncoder();
+        controller.enqueue(enc.encode(sse(full.slice(0, 20), true))); // 首个分片带工具名
+        controller.enqueue(enc.encode(sse(full.slice(20))));
+        controller.enqueue(enc.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(stream, { status: 200 }));
+    const llm = makeService(fetchMock);
+    const deltas: string[] = [];
+    let complete: { tool?: string; data: any } | null = null;
+    for await (const ev of llm.streamTools({
+      system: '你是面试官',
+      user: '决策',
+      tools: [
+        { name: 'ask_new_question', description: '出下一道新题', schema: askSchema, deltaPaths: ['question'] },
+        { name: 'finish_interview', description: '终止对话', schema: finishSchema },
+      ],
+      temperature: 0.4,
+    })) {
+      if (ev.type === 'delta') deltas.push(ev.value);
+      if (ev.type === 'complete') complete = { tool: ev.tool, data: ev.data as any };
+    }
+    expect(deltas).toEqual(['讲下 Redis 持久化']); // 只增量推送注册的 question 字段
+    expect(complete?.tool).toBe('ask_new_question');
+    expect(complete?.data.question).toBe('讲下 Redis 持久化');
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string);
+    expect(body.tools).toHaveLength(2);
+    expect(body.tools[0].function.name).toBe('ask_new_question');
+    expect(body.tools[1].function.name).toBe('finish_interview');
+    expect(body.tool_choice).toBe('auto'); // 多工具模型自选
+  });
+
+  it('工具参数校验失败:错误信息带工具名回灌,重试后成功', async () => {
+    const bad = JSON.stringify({ directions: [], difficulty_delta: 0, used_context: false, reason: '缺 closing_message' });
+    const good = JSON.stringify({ closing_message: '面试到此结束', directions: [], difficulty_delta: 0, used_context: false, reason: 'r' });
+    const sseFor = (args: string) =>
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'finish_interview', arguments: args } }] } }] })}\n\ndata: [DONE]\n\n`;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(sseFor(bad), { status: 200 })) // 校验失败
+      .mockResolvedValueOnce(new Response(sseFor(good), { status: 200 }));
+    const llm = makeService(fetchMock);
+    let complete: { tool?: string; data: any } | null = null;
+    for await (const ev of llm.streamTools({
+      system: '你是面试官',
+      user: '决策',
+      tools: [
+        { name: 'ask_new_question', description: '出题', schema: askSchema },
+        { name: 'finish_interview', description: '结束', schema: finishSchema },
+      ],
+    })) {
+      if (ev.type === 'complete') complete = { tool: ev.tool, data: ev.data as any };
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(complete?.tool).toBe('finish_interview');
+    expect(complete?.data.closing_message).toBe('面试到此结束');
+    // 第二次请求的 system 携带工具名定位的校验错误
+    const body = JSON.parse(fetchMock.mock.calls[1]![1]!.body as string);
+    expect((body.messages[0].content as string)).toContain('工具 finish_interview 参数校验失败');
+  });
+
+  it('streamJsonOnce:收集 complete 返回最终数据 + 转发增量', async () => {
+    const full = JSON.stringify({ action: 'new_question', next_question: '增量题', directions: ['a'], difficulty_delta: 0, used_context: false, reason: 'r' });
+    const sse = (s: string) =>
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: s } }] } }] })}\n\n`;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enc = new TextEncoder();
+        controller.enqueue(enc.encode(sse(full.slice(0, 12))));
+        controller.enqueue(enc.encode(sse(full.slice(12))));
+        controller.enqueue(enc.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(stream, { status: 200 }));
+    const llm = makeService(fetchMock);
+    const deltas: string[] = [];
+    const res = await llm.streamJsonOnce(
+      { ...baseOpts, deltaPaths: ['next_question'] },
+      (_t, _p, v) => deltas.push(v),
+    );
+    expect(deltas).toEqual(['增量题']);
+    expect(res.data.next_question).toBe('增量题');
+    expect(res.provider).toBe('deepseek');
   });
 });
 
@@ -243,10 +356,10 @@ describe('LLMService Anthropic 协议适配器', () => {
     expect(headers['anthropic-version']).toBe('2023-06-01');
     expect(body.model).toBe('claude-sonnet');
     expect(body.max_tokens).toBe(4096); // 必填,缺省补默认
-    expect(body.tools).toHaveLength(1); // 原生 tool calling:单工具 + 强制 tool_choice
+    expect(body.tools).toHaveLength(1); // 原生 tool calling:单工具 + tool_choice auto(思考模式不支持强制,省略即 auto)
     expect((body.tools as any[])[0].name).toBe('evaluate');
     expect((body.tools as any[])[0].input_schema).toBeDefined();
-    expect(body.tool_choice).toEqual({ type: 'tool', name: 'evaluate' });
+    expect(body.tool_choice).toBeUndefined(); // anthropic 省略 tool_choice = auto
     expect(typeof body.system).toBe('string'); // system 顶层
     expect((body.messages as any[]).every((m) => m.role !== 'system')).toBe(true);
   });
