@@ -12,7 +12,7 @@ import type { KnowledgeBase } from '../services/knowledge.js';
 import { ReplanningInterviewer, type QuestionCounters, type StepEvent } from '../services/interview-agent.js';
 import type { DebriefQueueService } from '../services/debrief-queue.js';
 import type { InterviewInitQueueService } from '../services/init-queue.js';
-import { interviewStateSchema, reportJsonSchema, type InterviewState } from '../types.js';
+import { interviewStateSchema, reportJsonSchema, type AnswerEval, type InterviewState } from '../types.js';
 import { authMiddleware, type AppEnv } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth.js';
 
@@ -168,6 +168,22 @@ export function createInterviewsRouter(
     // 本题计数(4.1.5:题根计数来自 state.question_counts)
     const counters = buildCounters(state, cfg);
 
+    // 非空回答:后台启动评估(不 await,出题先行;评估隔离 4.1.3——decide 不读分数)。
+    // 非 finish 轮次由本路由在 SSE 结束后补写 eval;finish 轮次由 step 内部等待(报告要完整)。
+    const evalPromise =
+      body.data.answer.trim().length >= 5
+        ? interviewer
+            .startEvaluate({
+              state,
+              background: config.background ?? '',
+              resume: resumeStructured,
+              latestAnswer: body.data.answer,
+              counters,
+              trace: { userId, interviewId: id },
+            })
+            .catch(() => null)
+        : null;
+
     return streamSSE(c, async (stream) => {
       let finalState: InterviewState | null = null;
       let decisionData: unknown = null;
@@ -180,6 +196,7 @@ export function createInterviewsRouter(
           latestAnswer: body.data.answer,
           counters,
           trace: { userId, interviewId: id },
+          awaitEval: evalPromise ?? undefined,
         })) {
           if (ev.type === 'question_delta') {
             await stream.writeSSE({ event: 'question_delta', data: JSON.stringify({ text: ev.text }) });
@@ -219,6 +236,15 @@ export function createInterviewsRouter(
         return;
       }
       await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished, version: fresh.version + 1 }) });
+
+      // 非结束轮次:后台补写评估(用户已不等);finish 轮次 step 内已等待完成,无需补写
+      if (!finished && evalPromise) {
+        evalPromise
+          .then((evalRec) => {
+            if (evalRec) return attachEvalToInterview(id, counters.roundIndex, evalRec);
+          })
+          .catch((e) => console.warn(`[interview] 后台评估补写失败: ${e instanceof Error ? e.message : e}`));
+      }
 
       // finish 后异步复盘(4.5 队列化):入队即返回,worker 后台跑,前端轮询状态
       if (finished) {
@@ -464,6 +490,22 @@ export function createInterviewsRouter(
 }
 
 // ============ 内部 ============
+
+// 后台评估补写:读最新 state → 挂 eval + tags(与 step 内 tags 逻辑一致)→ 乐观锁写回,冲突重试 3 次
+async function attachEvalToInterview(interviewId: string, roundIndex: number, evalRec: AnswerEval): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const [cur] = await getDb().select().from(interviews).where(eq(interviews.id, interviewId)).limit(1);
+    if (!cur) return;
+    const state = interviewStateSchema.parse(cur.stateJson);
+    const round = state.rounds[roundIndex];
+    if (!round || round.eval) return; // 轮次不存在或已补过(幂等)
+    round.eval = evalRec;
+    state.tags.push(...evalRec.tags.map((t) => ({ ...t, round_index: roundIndex })));
+    const updated = await updateWithVersion(interviews, interviewId, { stateJson: state }, cur.version);
+    if (updated) return;
+  }
+  console.warn(`[interview] 评估补写冲突 3 次未成功: interview=${interviewId} round=${roundIndex}`);
+}
 
 // 本题计数(4.1.5):题根计数来自 state.question_counts(decide 每轮维护)
 function buildCounters(state: InterviewState, cfg: AppConfig): QuestionCounters {

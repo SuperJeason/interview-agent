@@ -533,12 +533,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
           )}
           {busy && !thinking && !lastIsEmptyAi && msgs[msgs.length - 1]?.kind !== 'ai' && (
             <div className="flex items-center gap-2 text-muted-foreground">
-              {phase === 'evaluating' ? (
-                <>
-                  <Loader2 className="size-3.5 animate-spin" />
-                  <span className="text-xs">正在评估你的回答…</span>
-                </>
-              ) : phase === 'deciding' ? (
+              {phase === 'deciding' ? (
                 <>
                   <Loader2 className="size-3.5 animate-spin" />
                   <span className="text-xs">面试官正在思考…</span>

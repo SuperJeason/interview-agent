@@ -54,10 +54,10 @@ export interface StepOptions {
   counters: QuestionCounters;
   signal?: AbortSignal;
   trace: CallTrace;
+  awaitEval?: Promise<AnswerEval | null>; // 后台评估 promise(路由启动):仅 finish 时等待,保证报告完整
 }
 
 export type StepEvent =
-  | { type: 'eval_done'; eval: AnswerEval | null }
   | { type: 'phase'; phase: 'evaluating' | 'deciding' } // 阶段提示(前端把 LLM 沉默期变成明确反馈)
   | { type: 'thinking'; text: string } // 面试官思考过程(reasoning_content 流式透传,open-webui 式折叠块)
   | { type: 'question_delta'; text: string }
@@ -184,21 +184,10 @@ export class ReplanningInterviewer {
     const { state, latestAnswer } = opts;
     const empty = latestAnswer.trim().length < 5; // 空回答(<5 字):跳过评估(4.1.3/4.1.5)
 
-    // ① evaluate + ② 轮级检索:并行执行(互不依赖;空回答跳过评估,只跑检索)
-    let evalRec: AnswerEval | null = null;
-    let refCtx = '';
-    if (empty) {
-      refCtx = await this.searchRoundContext(opts);
-    } else {
-      yield { type: 'phase', phase: 'evaluating' };
-      [evalRec, refCtx] = await Promise.all([
-        this.evaluate(opts),
-        this.searchRoundContext(opts),
-      ]);
-      yield { type: 'eval_done', eval: evalRec };
-    }
+    // ① 轮级检索(decide 需要;evaluate 已由路由后台启动,不阻塞出题)
+    const refCtx = await this.searchRoundContext(opts);
 
-    // ③ decide(独立调用,流式;reasoning 透传为 thinking,complete 时带回落库)
+    // ② decide(独立调用,流式;reasoning 透传为 thinking,complete 时带回落库)
     yield { type: 'phase', phase: 'deciding' };
     let decision: AgentDecision | null = null;
     let reasoning = '';
@@ -219,6 +208,13 @@ export class ReplanningInterviewer {
       }
     }
     if (!decision) throw new Error('decide 未产生决策');
+
+    // ③ 评估落位:仅 finish 时等待后台评估(报告要消费完整 eval);
+    //    其余轮次 eval 由路由在 SSE 结束后后台补写(用户不等)
+    let evalRec: AnswerEval | null = null;
+    if (decision.action === 'finish' && opts.awaitEval) {
+      evalRec = await opts.awaitEval;
+    }
 
     // ④ 状态更新(评估隔离:eval 只进 rounds/tags)
     const roundIndex = opts.counters.roundIndex; // 当前占位轮(答案未填)
@@ -261,6 +257,12 @@ export class ReplanningInterviewer {
     const finished = decision.action === 'finish' || answeredRounds >= opts.counters.maxRounds;
     if (finished) state.status = 'finished';
     yield { type: 'decision', decision, state, finished };
+  }
+
+  // 后台评估入口(路由在提交回答时启动,不 await;decide 不读分数,评估隔离保证)。
+  // 非 finish 轮次:SSE 结束后路由补写 eval;finish 轮次:step 内部等待保证报告完整。
+  startEvaluate(opts: StepOptions): Promise<AnswerEval | null> {
+    return this.evaluate(opts);
   }
 
   // evaluate(4.1.3 ①):独立评估员,只看题+答+评分卡+考察点,不看历史/知识库(盲评)
