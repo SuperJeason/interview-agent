@@ -96,9 +96,20 @@ export interface ProviderConfig {
   apiKey: string;
   baseUrl: string; // 不含版本路径(适配器自行拼接 /chat/completions、/v1/messages)
   defaultModel: string;
+  /** 结构化输出的强制机制:缺省 = 原生 tool calling;
+   *  'json_object' / 'json_schema' = response_format 协议(仅 openai 兼容协议支持,
+   *  anthropic 配置会直接报错)。仅作用于单 JSON 输出(jsonCall/streamJson);
+   *  streamTools 多工具 agent 形态与 response_format 互斥。 */
+  responseFormat?: 'json_object' | 'json_schema';
 }
 
 export type ProviderApi = 'openai' | 'anthropic';
+
+/** response_format 请求体(OpenAI 兼容协议):json_object = 纯 JSON 约束;
+ *  json_schema = 强 JSON Schema(OpenAI 系 strict 结构化输出)。 */
+export type ResponseFormat =
+  | { type: 'json_object' }
+  | { type: 'json_schema'; name: string; schema: unknown }; // schema: JSON Schema(draft-07 全内联)
 
 
 // ============ 动作级模型策略 ============
@@ -148,6 +159,7 @@ export interface AdapterCommonInput {
   sampling: { temperature: number; maxTokens?: number };
   tools?: AdapterToolDef[]; // 原生工具调用契约(zod schema → JSON Schema);缺省 = 纯文本
   toolChoice?: string | 'auto'; // 强制调用的工具名;'auto' = 模型自选;undefined = 纯文本
+  responseFormat?: ResponseFormat; // response_format 协议;与 tools 互斥(设置了就走 JSON 输出,不建工具)
 }
 
 export interface ApiAdapter {
@@ -156,6 +168,8 @@ export interface ApiAdapter {
   buildBody(provider: ProviderConfig, model: string, common: AdapterCommonInput, stream: boolean): Record<string, unknown>;
   /** 非流式响应 → 工具调用参数 JSON 文本(null = 缺调用,由公共层报错) */
   extractToolCall(data: unknown): { name: string; arguments: string } | null;
+  /** 非流式响应 → 消息正文文本(response_format 模式的结构化结果在 content 里;null = 缺内容) */
+  extractContent(data: unknown): string | null;
   /**
    * 流式 SSE 单行 → 增量。多工具:toolDeltas 携带每个工具调用的 index(openai tool_calls[].index /
    * anthropic content_block index);name 只在调用开始的分片出现。无法识别返回 undefined。

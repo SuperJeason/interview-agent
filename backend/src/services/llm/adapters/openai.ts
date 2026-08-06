@@ -13,7 +13,14 @@ export const openAICompatAdapter: ApiAdapter = {
       stream,
     };
     if (common.sampling.maxTokens) body.max_tokens = common.sampling.maxTokens;
-    if (common.tools?.length) {
+    // response_format 协议:与 tools 互斥(OpenAI 系 json_schema 模式带 tools 会 400),优先于工具调用
+    if (common.responseFormat) {
+      if (common.responseFormat.type === 'json_object') {
+        body.response_format = { type: 'json_object' };
+      } else {
+        body.response_format = { type: 'json_schema', json_schema: { name: common.responseFormat.name, schema: common.responseFormat.schema } };
+      }
+    } else if (common.tools?.length) {
       body.tools = common.tools.map((t) => ({
         type: 'function',
         function: { name: t.name, description: t.description, parameters: t.parameters },
@@ -29,6 +36,10 @@ export const openAICompatAdapter: ApiAdapter = {
     const fn = tc?.function;
     if (!fn || typeof fn.arguments !== 'string') return null;
     return { name: fn.name ?? '', arguments: fn.arguments };
+  },
+  extractContent: (data) => {
+    const c = (data as any)?.choices?.[0]?.message?.content;
+    return typeof c === 'string' && c.length > 0 ? c : null;
   },
   parseStreamLine: (line) => {
     if (!line.startsWith('data:')) return undefined;

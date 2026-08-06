@@ -38,6 +38,10 @@ export function parseModelPolicy(json?: string): Record<string, ActionModelPolic
 }
 
 // PROVIDERS_JSON:显式注册任意 OpenAI 兼容 / Anthropic provider
+// responseFormat:结构化输出强制机制——'json_object' | 'json_schema'(response_format 协议,仅 openai 兼容),
+// 缺省 = 原生 tool calling
+const RESPONSE_FORMATS = new Set(['json_object', 'json_schema']);
+
 export function parseProvidersJson(json?: string): ProviderConfig[] {
   if (!json) return [];
   try {
@@ -47,16 +51,28 @@ export function parseProvidersJson(json?: string): ProviderConfig[] {
       apiKey?: string;
       defaultModel?: string;
       api?: ProviderApi;
+      responseFormat?: string;
     }>;
     return list
       .filter((p) => p.id && p.baseUrl && p.apiKey)
-      .map((p) => ({
-        id: p.id!,
-        api: p.api === 'anthropic' ? 'anthropic' : 'openai',
-        apiKey: p.apiKey!,
-        baseUrl: p.baseUrl!,
-        defaultModel: p.defaultModel ?? '',
-      }));
+      .map((p) => {
+        let responseFormat = RESPONSE_FORMATS.has(p.responseFormat ?? '') ? (p.responseFormat as 'json_object' | 'json_schema') : undefined;
+        if (p.responseFormat !== undefined && responseFormat === undefined) {
+          console.warn(`[llm] provider ${p.id} 的 responseFormat 无效(仅支持 json_object/json_schema),已忽略`);
+        }
+        if (responseFormat && (p.api ?? 'openai') === 'anthropic') {
+          console.warn(`[llm] provider ${p.id} 配置了 responseFormat 但协议是 anthropic——不支持,已忽略`);
+          responseFormat = undefined;
+        }
+        return {
+          id: p.id!,
+          api: p.api === 'anthropic' ? 'anthropic' : 'openai',
+          apiKey: p.apiKey!,
+          baseUrl: p.baseUrl!,
+          defaultModel: p.defaultModel ?? '',
+          responseFormat,
+        };
+      });
   } catch (e) {
     console.warn(`[llm] PROVIDERS_JSON 解析失败,忽略: ${e instanceof Error ? e.message : e}`);
     return [];

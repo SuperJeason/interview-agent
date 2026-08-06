@@ -1,6 +1,7 @@
 // Anthropic Messages 协议适配器(/v1/messages):策略实现之二
 // 结构化输出走原生 tool calling:tools 数组 + tool_choice auto(思考模式不支持强制,缺省即 auto);流式参数增量走 input_json_delta
 import type { ApiAdapter, ChatMessage, ProviderConfig } from '../types.js';
+import { LLMError } from '../types.js';
 
 export const anthropicMessagesAdapter: ApiAdapter = {
   url: (p) => `${p.baseUrl}/v1/messages`,
@@ -10,6 +11,14 @@ export const anthropicMessagesAdapter: ApiAdapter = {
     'anthropic-version': '2023-06-01',
   }),
   buildBody: (_p, model, common, stream) => {
+    // response_format 是 OpenAI 系协议参数,Anthropic Messages 没有对应字段——配置了直接报错(不静默忽略)
+    if (common.responseFormat) {
+      throw new LLMError(
+        'Anthropic Messages 协议不支持 response_format(json_object/json_schema)——结构化输出请改用原生 tool calling(去掉 PROVIDERS_JSON 里的 responseFormat 字段)',
+        undefined,
+        false,
+      );
+    }
     const body: Record<string, unknown> = {
       model,
       max_tokens: common.sampling.maxTokens ?? 4096, // Anthropic 必填
@@ -35,6 +44,12 @@ export const anthropicMessagesAdapter: ApiAdapter = {
     const tu = blocks.find((b: any) => b?.type === 'tool_use' && b?.input !== undefined);
     if (!tu) return null;
     return { name: tu.name ?? '', arguments: JSON.stringify(tu.input ?? {}) };
+  },
+  extractContent: (data) => {
+    const blocks = (data as any)?.content;
+    if (!Array.isArray(blocks)) return null;
+    const t = blocks.find((b: any) => b?.type === 'text' && typeof b.text === 'string' && b.text.length > 0);
+    return t ? t.text : null;
   },
   parseStreamLine: (line) => {
     if (!line.startsWith('data:')) return undefined;

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { LLMService, LLMError } from '../src/services/llm.js';
+import { parseProvidersJson } from '../src/services/llm/policy.js';
 
 const schema = z.object({
   action: z.enum(['followup', 'guide', 'new_question', 'finish']),
@@ -274,6 +275,136 @@ describe('LLMService.streamTools(多工具 agent 形态)', () => {
     expect(deltas).toEqual(['增量题']);
     expect(res.data.next_question).toBe('增量题');
     expect(res.provider).toBe('deepseek');
+  });
+});
+
+// ============ response_format 协议(provider 级配置) ============
+
+const respOk = { action: 'new_question', next_question: null, directions: ['x'], reason: 'r' };
+
+function respContentResponse(content: unknown, usage = {}): Response {
+  // response_format 模式:结构化结果在 message.content(JSON 文本)
+  return new Response(
+    JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: JSON.stringify(content) } }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, ...usage },
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+}
+
+describe('LLMService response_format 协议', () => {
+  function rfService(fetchMock: ReturnType<typeof vi.fn>, responseFormat: 'json_object' | 'json_schema') {
+    return new LLMService({
+      providers: [{ id: 'rf', api: 'openai', apiKey: 'k', baseUrl: 'https://a.test', defaultModel: 'm', responseFormat }],
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      onCall: () => {},
+    });
+  }
+  function lastBody(fetchMock: ReturnType<typeof vi.fn>): Record<string, unknown> {
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    return JSON.parse(String(init?.body)) as Record<string, unknown>;
+  }
+
+  it('json_schema:请求体带 response_format(json_schema),不建 tools;非流式从 content 解析', async () => {
+    const fetchMock = vi.fn(async () => respContentResponse(respOk));
+    const svc = rfService(fetchMock, 'json_schema');
+    const res = await svc.jsonCall({ ...baseOpts, trace: { action: 'decide' } });
+    expect(res.data.action).toBe('new_question');
+    const body = lastBody(fetchMock);
+    expect(body.tools).toBeUndefined(); // response_format 与 tools 互斥
+    expect(body.tool_choice).toBeUndefined();
+    const rf = body.response_format as any;
+    expect(rf.type).toBe('json_schema');
+    expect(rf.json_schema.name).toBe('decide'); // 契约名 = trace.action
+    expect(rf.json_schema.schema).toBeDefined(); // zod → JSON Schema 全内联
+    expect(rf.json_schema.schema.type).toBe('object');
+  });
+
+  it('json_object:请求体带 response_format(json_object) + system 补 "json" 硬约束;非流式从 content 解析', async () => {
+    const fetchMock = vi.fn(async () => respContentResponse(respOk));
+    const svc = rfService(fetchMock, 'json_object');
+    const res = await svc.jsonCall(baseOpts);
+    expect(res.data.directions).toEqual(['x']);
+    const body = lastBody(fetchMock);
+    expect(body.tools).toBeUndefined();
+    expect(body.response_format).toEqual({ type: 'json_object' });
+    expect((body.messages as any[])[0].content).toContain('JSON 对象'); // OpenAI 系要求 prompt 含 json 字样
+  });
+
+  it('json_schema 流式:content 增量喂增量解析器,complete 后校验', async () => {
+    const full = JSON.stringify({ action: 'new_question', next_question: 'rf 流式题', directions: ['b'], difficulty_delta: 0, used_context: false, reason: 'r' });
+    const sse = (s: string) =>
+      `data: ${JSON.stringify({ choices: [{ delta: { content: s } }] })}\n\n`;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enc = new TextEncoder();
+        controller.enqueue(enc.encode(sse(full.slice(0, 18))));
+        controller.enqueue(enc.encode(sse(full.slice(18))));
+        controller.enqueue(enc.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn(async () => new Response(stream, { status: 200 }));
+    const svc = rfService(fetchMock, 'json_schema');
+    const deltas: string[] = [];
+    let complete: unknown = null;
+    for await (const ev of svc.streamJson({ ...baseOpts, deltaPaths: ['next_question'] })) {
+      if (ev.type === 'delta') deltas.push(ev.value);
+      if (ev.type === 'complete') complete = ev.data;
+    }
+    expect(deltas).toEqual(['rf 流式题']); // content 增量同样支持增量推送
+    expect((complete as any).next_question).toBe('rf 流式题');
+    const body = lastBody(fetchMock);
+    expect((body.response_format as any).type).toBe('json_schema');
+    expect(body.tools).toBeUndefined();
+  });
+
+  it('zod 校验失败:错误回灌重试(第二次请求 system 带校验错误)', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(respContentResponse({ bad: 1 }))
+      .mockResolvedValueOnce(respContentResponse(respOk));
+    const svc = rfService(fetchMock, 'json_object');
+    const res = await svc.jsonCall(baseOpts);
+    expect(res.data.action).toBe('new_question');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const init = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect((body.messages as any[])[0].content).toContain('schema 校验失败');
+  });
+
+  it('streamTools 与 response_format 互斥:直接报错', async () => {
+    const fetchMock = vi.fn(async () => respContentResponse(respOk));
+    const svc = rfService(fetchMock, 'json_object');
+    const gen = svc.streamTools({ system: 's', tools: [{ name: 't', description: 'd', schema }] });
+    await expect(gen.next()).rejects.toThrow(/responseFormat.*streamTools/);
+  });
+
+  it('anthropic + responseFormat:配置解析忽略(告警),运行时构建也报错', async () => {
+    // parseProvidersJson:anthropic + responseFormat → 忽略该字段
+    const parsed = parseProvidersJson(JSON.stringify([{ id: 'claude', api: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'k', responseFormat: 'json_object' }]));
+    expect(parsed[0]?.responseFormat).toBeUndefined();
+    // 直接构造 ProviderConfig 带 responseFormat 的 anthropic:buildBody 抛 LLMError
+    const svc = new LLMService({
+      providers: [{ id: 'claude', api: 'anthropic', apiKey: 'k', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet', responseFormat: 'json_object' }],
+      fetchImpl: (async () => respContentResponse(respOk)) as unknown as typeof fetch,
+      onCall: () => {},
+    });
+    await expect(svc.jsonCall(baseOpts)).rejects.toThrow(/Anthropic Messages 协议不支持 response_format/);
+  });
+
+  it('parseProvidersJson:无效 responseFormat 忽略 + 合法值透传', () => {
+    const parsed = parseProvidersJson(
+      JSON.stringify([
+        { id: 'a', baseUrl: 'https://a.test', apiKey: 'k', responseFormat: 'json_schema' },
+        { id: 'b', baseUrl: 'https://b.test', apiKey: 'k', responseFormat: 'bogus' },
+        { id: 'c', baseUrl: 'https://c.test', apiKey: 'k' },
+      ]),
+    );
+    expect(parsed[0]?.responseFormat).toBe('json_schema');
+    expect(parsed[1]?.responseFormat).toBeUndefined();
+    expect(parsed[2]?.responseFormat).toBeUndefined();
   });
 });
 

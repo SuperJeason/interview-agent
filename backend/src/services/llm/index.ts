@@ -15,6 +15,7 @@ export type {
   JsonResult,
   ProviderApi,
   ProviderConfig,
+  ResponseFormat,
   StreamJsonOptions,
   StreamToolsOptions,
   ToolContract,

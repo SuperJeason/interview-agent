@@ -16,6 +16,7 @@ import type {
   JsonResult,
   LLMGateway,
   ProviderConfig,
+  ResponseFormat,
   StreamJsonOptions,
   StreamToolsOptions,
   ToolContract,
@@ -44,7 +45,7 @@ export class LLMService implements LLMGateway {
     const modelFor = (fallback: string): string => cfg.DEFAULT_MODEL || fallback;
     // 新:PROVIDERS_JSON 显式注册(优先,可完全自定义端点/key/默认模型/协议)
     for (const p of parseProvidersJson(cfg.PROVIDERS_JSON)) {
-      providers.push({ id: p.id, api: p.api, apiKey: p.apiKey, baseUrl: p.baseUrl, defaultModel: modelFor(p.defaultModel) });
+      providers.push({ id: p.id, api: p.api, apiKey: p.apiKey, baseUrl: p.baseUrl, defaultModel: modelFor(p.defaultModel), responseFormat: p.responseFormat });
     }
     // 兼容:传统 provider env(未用 PROVIDERS_JSON 时的配置方式,固定 openai 协议)
     if (cfg.DEEPSEEK_API_KEY) {
@@ -155,8 +156,11 @@ export class LLMService implements LLMGateway {
             const events: StreamEvent[] = [];
             // 思考过程增量(reasoning_content)独立透传,不参与 JSON 解析
             if (delta.reasoning) events.push({ type: 'reasoning', text: delta.reasoning });
-            // 工具参数增量(arguments JSON 文本片段)喂增量解析器;单工具模式忽略 index
-            for (const td of delta.toolDeltas ?? []) {
+            // response_format 模式:JSON 文本走 content 增量;tool calling 模式:工具参数走 toolDeltas 增量
+            const deltas = provider.responseFormat
+              ? (delta.content ? [{ index: 0, args: delta.content }] : [])
+              : (delta.toolDeltas ?? []);
+            for (const td of deltas) {
               for (const ev of parser.feed(td.args ?? '')) {
                 if (ev.type === 'complete') {
                   const parsed = opts.schema.safeParse(ev.data);
@@ -212,6 +216,14 @@ export class LLMService implements LLMGateway {
     for (const t of opts.tools) if (t.deltaPaths?.length) pathsByTool[t.name] = t.deltaPaths;
 
     for (const provider of this.providers) {
+      // response_format 只能约束单个 JSON 输出,与多工具 agent 形态(模型自选工具)根本冲突——配置了直接报错
+      if (provider.responseFormat) {
+        throw new LLMError(
+          `provider ${provider.id} 配置了 responseFormat,与多工具 agent 调用(streamTools)不兼容——去掉该字段或改用 jsonCall/streamJson`,
+          provider.id,
+          false,
+        );
+      }
       const model = this.resolveModel(opts, provider);
       for (let attempt = 0; attempt < 3; attempt++) {
         const t0 = Date.now();
@@ -367,8 +379,18 @@ export class LLMService implements LLMGateway {
     opts: Omit<JsonCallOptions<S>, 'schema'> & { schema?: z.ZodType },
     zodError: string | null = null,
   ): Record<string, unknown> {
+    const toolName = opts.toolName ?? opts.trace?.action ?? 'emit_json';
+    // response_format 协议(provider 级配置):不建工具,把 zod schema 直接作为 json_schema 契约
+    // (json_object 模式无契约,靠 system 硬约束 + zod 回灌重试兜底)
+    if (provider.responseFormat && opts.schema) {
+      const responseFormat: ResponseFormat =
+        provider.responseFormat === 'json_schema'
+          ? { type: 'json_schema', name: toolName, schema: this.toJsonSchema(opts.schema, toolName) }
+          : { type: 'json_object' };
+      return this.buildRawBody(provider, model, opts, undefined, undefined, zodError, responseFormat);
+    }
     const tools = opts.schema
-      ? [this.toAdapterTool(opts.toolName ?? opts.trace?.action ?? 'emit_json', '输出调用方要求的结构化结果。必须通过本工具调用返回,参数必须完整且严格符合参数契约(不要输出任何其他内容,不要用 markdown 包裹)。', opts.schema)]
+      ? [this.toAdapterTool(toolName, '输出调用方要求的结构化结果。必须通过本工具调用返回,参数必须完整且严格符合参数契约(不要输出任何其他内容,不要用 markdown 包裹)。', opts.schema)]
       : undefined;
     return this.buildRawBody(provider, model, opts, tools, tools ? 'auto' : undefined, zodError);
   }
@@ -380,7 +402,7 @@ export class LLMService implements LLMGateway {
 
   // zod schema → 标准 JSON Schema(draft-07,全内联无 $ref——Anthropic input_schema 不接受 $ref)
   // 工具参数契约顶层必须是 object(provider 要求);数组等非 object 契约直接抛错,避免 400 潜伏
-  private toAdapterTool<S extends z.ZodType>(name: string, description: string, schema: S): AdapterToolDef {
+  private toJsonSchema<S extends z.ZodType>(schema: S, name: string): unknown {
     const parameters = zodToJsonSchema(schema, { target: 'jsonSchema7', $refStrategy: 'none' });
     const type = (parameters as { type?: string }).type;
     if (type !== 'object') {
@@ -390,7 +412,11 @@ export class LLMService implements LLMGateway {
         false,
       );
     }
-    return { name, description, parameters };
+    return parameters;
+  }
+
+  private toAdapterTool<S extends z.ZodType>(name: string, description: string, schema: S): AdapterToolDef {
+    return { name, description, parameters: this.toJsonSchema(schema, name) };
   }
 
   // 协议无关层:拼 system(zod 回灌错误)与 messages;工具契约与 tool_choice 交给适配器
@@ -401,10 +427,15 @@ export class LLMService implements LLMGateway {
     tools: AdapterToolDef[] | undefined,
     toolChoice: string | 'auto' | undefined,
     zodError: string | null,
+    responseFormat?: ResponseFormat,
   ): Record<string, unknown> {
     let system = opts.system;
     if (zodError) {
       system += `\n\n注意:你上一次的输出未通过校验——${zodError}\n请修正后重新输出。`;
+    }
+    // json_object 模式:OpenAI 系要求 prompt 中出现 "json" 字样才稳定生效,补一条硬约束
+    if (responseFormat?.type === 'json_object') {
+      system += '\n\n请严格输出合法的 JSON 对象作为最终回复(不要输出 JSON 以外的任何内容,不要用 markdown 代码块包裹)。';
     }
     const messages: ChatMessage[] = [...(opts.messages ?? []).filter((m) => m.role !== 'system')];
     if (opts.user) messages.push({ role: 'user', content: opts.user });
@@ -412,7 +443,7 @@ export class LLMService implements LLMGateway {
     const adapter = ADAPTERS[provider.api];
     // tool_choice 一律 auto(思考模式上游不支持强制 tool_choice——强制会 HTTP 400);
     // 正确性由系统提示强约束 + 校验失败回灌重试兜底。
-    return adapter.buildBody(provider, model, { system, messages, sampling, tools, toolChoice }, false);
+    return adapter.buildBody(provider, model, { system, messages, sampling, tools, toolChoice, responseFormat }, false);
   }
 
   private async requestJson(provider: ProviderConfig, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
@@ -428,15 +459,19 @@ export class LLMService implements LLMGateway {
       throw new LLMError(`provider ${provider.id} HTTP ${res.status}: ${text}`, provider.id);
     }
     const data = (await res.json()) as Record<string, unknown>;
-    // 结构化结果来自强制工具调用:取工具参数(JSON 文本),解析为对象
+    // 结构化结果:tool calling 取工具参数;response_format 模式取消息正文(content 即 JSON 文本)
     const toolCall = adapter.extractToolCall(data);
-    if (!toolCall) {
-      throw new LLMError(`provider ${provider.id} 响应缺少工具调用`, provider.id);
+    const jsonText = toolCall ? toolCall.arguments : provider.responseFormat ? adapter.extractContent(data) : null;
+    if (jsonText === null) {
+      throw new LLMError(
+        provider.responseFormat ? `provider ${provider.id} 响应缺少 JSON 内容` : `provider ${provider.id} 响应缺少工具调用`,
+        provider.id,
+      );
     }
     try {
-      return JSON.parse(toolCall.arguments) as unknown;
+      return JSON.parse(jsonText) as unknown;
     } catch {
-      throw new LLMError(`provider ${provider.id} 工具参数不是合法 JSON`, provider.id);
+      throw new LLMError(`provider ${provider.id} 响应不是合法 JSON`, provider.id);
     }
   }
 
