@@ -17,6 +17,7 @@ import { createMemoryRouter } from './routes/memory.js';
 import { MemoryService } from './services/memory.js';
 import { DebriefQueueService } from './services/debrief-queue.js';
 import { InterviewInitQueueService } from './services/init-queue.js';
+import { KbEmbedQueueService } from './services/kb-embed-queue.js';
 import type { AppEnv } from './middleware/auth.js';
 import type { LLMGateway } from './services/llm.js';
 
@@ -48,11 +49,14 @@ async function main(): Promise<void> {
   // 异步复盘队列(4.5 队列化):worker 随进程常驻;SIGTERM/SIGINT 优雅关闭
   let debriefQueue: DebriefQueueService | null = null;
   let initQueue: InterviewInitQueueService | null = null;
+  let kbEmbedQueue: KbEmbedQueueService | null = null;
   let memory: MemoryService | null = null;
   if (llm) {
     memory = new MemoryService(llm, redis);
     debriefQueue = new DebriefQueueService(cfg, llm, redis, memory);
+    initQueue = new InterviewInitQueueService(cfg, llm, new KnowledgeBase(cfg), redis);
     console.log('[debrief] 异步复盘队列就绪(BullMQ worker 常驻)');
+    console.log('[init] 会话初始化队列就绪(评分卡/背景检索后台补全)');
   }
 
   // ---- 应用 ----
@@ -73,11 +77,11 @@ async function main(): Promise<void> {
   app.route('/api/auth', createAuthRouter(auth, redis));
   if (llm) {
     const kb = new KnowledgeBase(cfg);
-    initQueue = new InterviewInitQueueService(cfg, llm, kb, redis);
-    console.log('[init] 会话初始化队列就绪(评分卡/背景检索后台补全)');
+    kbEmbedQueue = new KbEmbedQueueService(cfg, kb);
+    console.log('[kb] 知识库嵌入队列就绪(上传秒回,向量后台补)');
     app.route('/api/resumes', createResumesRouter(cfg, llm, auth));
-    app.route('/api/knowledge', createKnowledgeRouter(cfg, auth));
-    app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, debriefQueue!, initQueue));
+    app.route('/api/knowledge', createKnowledgeRouter(cfg, auth, kbEmbedQueue));
+    app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, debriefQueue!, initQueue!));
     app.route('/api/me', createMemoryRouter(memory!, auth, redis));
     console.log('[routes] /api/resumes + /api/knowledge + /api/interviews + /api/me(memory) 已挂载(需登录)');
   } else {
@@ -93,7 +97,7 @@ async function main(): Promise<void> {
   for (const sig of ['SIGTERM', 'SIGINT'] as const) {
     process.on(sig, () => {
       console.log(`[server] ${sig} 收到,优雅退出…`);
-      const closing = [debriefQueue?.close(), initQueue?.close()].filter(Boolean) as Promise<void>[];
+      const closing = [debriefQueue?.close(), initQueue?.close(), kbEmbedQueue?.close()].filter(Boolean) as Promise<void>[];
       Promise.allSettled(closing).finally(() => process.exit(0));
       setTimeout(() => process.exit(0), 8000).unref(); // 兜底,不无限挂起
     });

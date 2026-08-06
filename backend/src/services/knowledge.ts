@@ -31,7 +31,15 @@ export interface SearchOptions {
 export interface AddDocumentResult {
   docId: string;
   chunkCount: number;
-  embedded: boolean; // false = 降级(未嵌入,关键词检索仍可用)
+  embedded: boolean; // false = 降级(未嵌入,关键词检索仍可用)/ 异步排队中
+  queued?: boolean; // 异步嵌入:true = 已入队后台向量化,chunks 先落库(embedding null)
+}
+
+export interface EmbedDocumentInput {
+  userId: string;
+  title: string;
+  sourceType: DocSourceType;
+  rawText: string;
 }
 
 export class KnowledgeBase {
@@ -39,7 +47,21 @@ export class KnowledgeBase {
 
   // ============ 写入 ============
 
-  async addDocument(input: { userId: string; title: string; sourceType: DocSourceType; rawText: string }): Promise<AddDocumentResult> {
+  /** 同步写入(保留:测试/脚本用):分块 → 嵌入 → 落库,一次性完成 */
+  async addDocument(input: EmbedDocumentInput): Promise<AddDocumentResult> {
+    const { docId, chunkCount } = await this.createDocument(input);
+    const embedded = await this.embedDocument(docId);
+    return { docId, chunkCount, embedded };
+  }
+
+  /** 异步写入(生产路由用):秒回——chunks 先落库(embedding null),向量化由队列后台补 */
+  async addDocumentDeferred(input: EmbedDocumentInput): Promise<AddDocumentResult> {
+    const { docId, chunkCount } = await this.createDocument(input);
+    return { docId, chunkCount, embedded: false, queued: true };
+  }
+
+  // 分块 + 落库(doc + chunks,向量留空);返回后可随时后台补嵌入
+  private async createDocument(input: EmbedDocumentInput): Promise<{ docId: string; chunkCount: number }> {
     const pieces = splitText(input.rawText);
     if (pieces.length === 0) throw new Error('文档内容为空');
 
@@ -49,26 +71,40 @@ export class KnowledgeBase {
       .returning();
     if (!doc) throw new Error('文档写入失败');
 
-    const embedder = await getEmbedder(this.cfg);
-    let vectors: number[][] | null = null;
-    if (embedder) {
-      try {
-        vectors = await embedder.embed(pieces.map((p) => p.text));
-      } catch (e) {
-        console.warn(`[knowledge] 嵌入失败,降级: ${e instanceof Error ? e.message : e}`);
-        vectors = null;
-      }
-    }
-
     const rows = pieces.map((p, i) => ({
       docId: doc.id,
       chunkIndex: i,
       text: p.text,
       metadataJson: { docName: input.title, chunkIndex: i, title: p.title ?? null },
-      embedding: vectors?.[i] ?? null,
+      embedding: null,
     }));
     await getDb().insert(knowledgeChunks).values(rows);
-    return { docId: doc.id, chunkCount: rows.length, embedded: vectors !== null };
+    return { docId: doc.id, chunkCount: rows.length };
+  }
+
+  /** 补嵌入(队列 worker 调用):为 embedding 为 null 的 chunks 生成向量;返回是否全部成功 */
+  async embedDocument(docId: string): Promise<boolean> {
+    const embedder = await getEmbedder(this.cfg);
+    if (!embedder) return false; // 无嵌入可用 → 保持关键词降级
+    const rows = await getDb()
+      .select({ id: knowledgeChunks.id, text: knowledgeChunks.text })
+      .from(knowledgeChunks)
+      .where(eq(knowledgeChunks.docId, docId))
+      .limit(500);
+    if (rows.length === 0) return false;
+    try {
+      const vectors = await embedder.embed(rows.map((r) => r.text));
+      for (let i = 0; i < rows.length; i++) {
+        await getDb()
+          .update(knowledgeChunks)
+          .set({ embedding: vectors[i] ?? null })
+          .where(eq(knowledgeChunks.id, rows[i]!.id));
+      }
+      return true;
+    } catch (e) {
+      console.warn(`[knowledge] 异步嵌入失败: ${e instanceof Error ? e.message : e}`);
+      return false;
+    }
   }
 
   async deleteDocument(docId: string, userId: string): Promise<boolean> {

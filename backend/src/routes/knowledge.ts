@@ -6,6 +6,7 @@ import { getDb } from '../db/index.js';
 import { knowledgeDocs } from '../db/schema.js';
 import type { AppConfig } from '../config.js';
 import { KnowledgeBase, type DocSourceType } from '../services/knowledge.js';
+import type { KbEmbedQueueService } from '../services/kb-embed-queue.js';
 import { extractPdfText } from '../services/resume-parser.js';
 import { authMiddleware, type AppEnv } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth.js';
@@ -22,7 +23,7 @@ const searchSchema = z.object({
   source_types: z.array(z.enum(['company', 'jd', 'tech', 'notes'])).optional(),
 });
 
-export function createKnowledgeRouter(cfg: AppConfig, auth: AuthService): Hono<AppEnv> {
+export function createKnowledgeRouter(cfg: AppConfig, auth: AuthService, embedQueue?: KbEmbedQueueService): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
   router.use('*', authMiddleware(auth));
   const kb = new KnowledgeBase(cfg);
@@ -61,8 +62,12 @@ export function createKnowledgeRouter(cfg: AppConfig, auth: AuthService): Hono<A
       rawText = body.data.text;
     }
 
-    const result = await kb.addDocument({ userId, title, sourceType, rawText });
-    return c.json({ id: result.docId, chunk_count: result.chunkCount, embedded: result.embedded }, 201);
+    // 上传秒回:chunks 落库(向量留空),嵌入后台队列补;无队列时同步嵌入(降级兼容)
+    const result = embedQueue
+      ? await kb.addDocumentDeferred({ userId, title, sourceType, rawText })
+      : await kb.addDocument({ userId, title, sourceType, rawText });
+    if (embedQueue) await embedQueue.enqueue(result.docId, userId);
+    return c.json({ id: result.docId, chunk_count: result.chunkCount, embedded: result.embedded, queued: result.queued ?? false }, 201);
   });
 
   // 列表

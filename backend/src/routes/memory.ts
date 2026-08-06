@@ -28,9 +28,15 @@ export function createMemoryRouter(memory: MemoryService, auth: AuthService, red
   router.use('*', authMiddleware(auth));
 
   // 用量统计(4.9):月度调用/token/provider 分布 + 知识库利用率(rounds.used_context 聚合)
+  // 全量扫 interviews 较重 → Redis 缓存 5 分钟
   router.get('/usage', async (c) => {
     const userId = c.get('userId');
     const month = new Date().toISOString().slice(0, 7);
+    const cacheKey = `usage_stats:${userId}`;
+    if (redis) {
+      const cached = await redis.get(cacheKey);
+      if (cached) return c.json(JSON.parse(cached));
+    }
     let usage = { calls: 0, tokensIn: 0, tokensOut: 0, providers: {} as Record<string, number> };
     if (redis) {
       const raw = await redis.hgetall(`usage:${userId}:${month}`);
@@ -58,11 +64,13 @@ export function createMemoryRouter(memory: MemoryService, auth: AuthService, red
         }
       }
     }
-    return c.json({
+    const payload = {
       month,
       ...usage,
       kb_usage: totalRounds ? { total_rounds: totalRounds, used_rounds: usedRounds, pct: Math.round((usedRounds / totalRounds) * 100) } : null,
-    });
+    };
+    if (redis) await redis.set(cacheKey, JSON.stringify(payload), 300);
+    return c.json(payload);
   });
 
   // 查看画像
