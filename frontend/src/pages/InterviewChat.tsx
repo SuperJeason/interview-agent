@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, AlertTriangle, Send, SkipForward, Square, FileText, MessageSquare, Bot, Lightbulb,
@@ -21,6 +21,9 @@ import { cn } from '@/lib/utils'
 import ScoreRing from '@/components/app/ScoreRing'
 import DimensionBar from '@/components/app/DimensionBar'
 import ThinkingBlock from '@/components/app/ThinkingBlock'
+// Markdown 渲染器(react-markdown + highlight.js)体积大,动态加载拆出主包;
+// 首次渲染前 fallback 纯文本,chunk 就绪后自动切换
+const Markdown = lazy(() => import('@/components/app/Markdown'))
 
 interface Msg {
   kind: 'user' | 'ai' | 'guide'
@@ -417,13 +420,15 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
                     <div
                       className={cn(
                         // open-webui 风格轻量气泡:浅色=淡蓝底深蓝字,深色=深蓝底亮蓝字
-                        'w-full whitespace-pre-wrap rounded-xl rounded-br-md bg-primary/[0.09] px-4 py-2.5 text-[14px] leading-relaxed text-foreground ring-1 ring-primary/10 transition-colors dark:bg-primary/[0.22] dark:text-blue-50 dark:ring-primary/20',
+                        'w-full rounded-xl rounded-br-md bg-primary/[0.09] px-4 py-2.5 text-[14px] leading-relaxed text-foreground ring-1 ring-primary/10 transition-colors dark:bg-primary/[0.22] dark:text-blue-50 dark:ring-primary/20',
                         m.initial &&
                           'border border-dashed border-border bg-card text-foreground/60 ring-0 shadow-none dark:bg-card',
                       )}
                     >
                       {m.initial && <div className="mb-1 text-[11px] font-medium text-muted-foreground">初次回答(引导前)</div>}
-                      {m.text}
+                      <Suspense fallback={<span className="whitespace-pre-wrap">{m.text}</span>}>
+                        <Markdown>{m.text}</Markdown>
+                      </Suspense>
                     </div>
                     {showActions && !m.initial && (
                       <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
@@ -451,16 +456,25 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
                   </div>
                 ) : (
                   // AI:无气泡纯文本(open-webui 风格),消息下方操作栏(复制 / 从这道题重新开始)
+                  // 流式期间纯文本打字机(光标/性能),流结束自动切 Markdown 渲染
                   <div className="group flex flex-col gap-1.5">
-                    <p className="whitespace-pre-wrap text-[15px] leading-7 text-foreground">
-                      {m.text}
-                      {busy && i === msgs.length - 1 && m.text === '' && (
-                        <TypingDots className="ml-2 text-muted-foreground" />
-                      )}
-                      {busy && i === msgs.length - 1 && m.text !== '' && (
-                        <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-primary align-middle" />
-                      )}
-                    </p>
+                    {busy && i === msgs.length - 1 ? (
+                      <p className="whitespace-pre-wrap text-[15px] leading-7 text-foreground">
+                        {m.text}
+                        {m.text === '' && <TypingDots className="ml-2 text-muted-foreground" />}
+                        {m.text !== '' && (
+                          <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-primary align-middle" />
+                        )}
+                      </p>
+                    ) : (
+                      <Suspense
+                        fallback={
+                          <p className="whitespace-pre-wrap text-[15px] leading-7 text-foreground">{m.text}</p>
+                        }
+                      >
+                        <Markdown className="text-[15px] leading-7 text-foreground">{m.text}</Markdown>
+                      </Suspense>
+                    )}
                     {showActions && (
                       <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
                         <MsgActionButton onClick={() => copyMsg(i, m.text)} title="复制题目">
