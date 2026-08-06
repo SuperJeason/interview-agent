@@ -1,0 +1,29 @@
+{
+  "name": "interview-agent",
+  "version": "1.0.0",
+  "description": "模拟面试陪练 + 简历诊断顾问双功能 Web 应用。核心原则:不引入 agent 框架,自研 replanning 循环(evaluate + decide),全部状态可持久化。",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "astryx": "node node_modules/@astryxdesign/cli/clients/cli/bin/astryx.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SuperJeason/interview-agent.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/SuperJeason/interview-agent/issues"
+  },
+  "homepage": "https://github.com/SuperJeason/interview-agent#readme",
+  "dependencies": {
+    "@astryxdesign/cli": "^0.3.0",
+    "@astryxdesign/core": "^0.3.0"
+  }
+}
