@@ -626,36 +626,10 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
       {/* 输入区:cherry-studio 式双层 composer(工具栏 + 编辑器 + 状态栏) */}
       <div className="border-t border-border/70 bg-background/80 px-3 py-3 backdrop-blur-sm md:px-4">
         <div className="mx-auto max-w-[44rem]">
-          <div className="rounded-xl border border-border/90 bg-card shadow-[0_1px_2px_-1px_color-mix(in_oklch,var(--foreground)_8%,transparent),0_8px_24px_-16px_color-mix(in_oklch,var(--foreground)_18%,transparent)] transition-all duration-200 focus-within:border-primary/45 focus-within:shadow-[0_1px_2px_-1px_color-mix(in_oklch,var(--foreground)_8%,transparent),0_10px_28px_-16px_color-mix(in_oklch,var(--primary)_28%,transparent)] focus-within:ring-4 focus-within:ring-primary/10">
-            {/* 工具栏:当前题号 + 跳过此题 */}
-            <div className="flex items-center gap-2 px-3 pt-2">
-              <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span className="tnum flex size-4.5 shrink-0 items-center justify-center rounded-md bg-primary/10 font-semibold text-primary">
-                  {state?.rounds.length ?? 0}
-                </span>
-                <span className="shrink-0">第 {state?.rounds.length ?? 0} 题</span>
-                {state && (
-                  <span className="hidden truncate text-muted-foreground/60 sm:inline">
-                    · {state.rounds[state.rounds.length - 1]?.question.slice(0, 26)}
-                    {(state.rounds[state.rounds.length - 1]?.question.length ?? 0) > 26 ? '…' : ''}
-                  </span>
-                )}
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={skip}
-                disabled={busy}
-                title="跳过当前题,直接出下一题"
-                className="ml-auto h-6 gap-1 rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              >
-                <SkipForward className="size-3" />
-                跳过此题
-              </Button>
-            </div>
-
-            {/* 编辑器 + 发送/停止按钮(框内右下角,同位切换) */}
-            <div className="relative">
+          {/* 输入卡片(open-webui 同款):大圆角 + 半透明底 + 背板模糊;textarea 独立一行,底部工具行左工具右发送 */}
+          <div className="rounded-3xl border border-border/80 bg-card/95 shadow-[0_1px_2px_-1px_color-mix(in_oklch,var(--foreground)_8%,transparent),0_8px_24px_-16px_color-mix(in_oklch,var(--foreground)_18%,transparent)] backdrop-blur-sm transition-all duration-200 focus-within:border-primary/45 focus-within:shadow-[0_1px_2px_-1px_color-mix(in_oklch,var(--foreground)_8%,transparent),0_10px_28px_-16px_color-mix(in_oklch,var(--primary)_28%,transparent)] focus-within:ring-4 focus-within:ring-primary/10">
+            {/* textarea 独立行 */}
+            <div className="px-3 pt-2.5">
               <Textarea
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -667,18 +641,45 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
                 }}
                 placeholder={busy ? 'AI 正在作答,稍候可继续输入…' : '输入你的回答…'}
                 rows={1}
-                className="min-h-0 max-h-[168px] w-full resize-none border-0 bg-transparent px-4 pr-12 pt-2.5 text-[14px] leading-relaxed caret-primary shadow-none focus-visible:ring-0 disabled:opacity-60"
+                className="min-h-0 max-h-[168px] w-full resize-none border-0 bg-transparent px-1 py-0.5 text-[14px] leading-relaxed caret-primary shadow-none focus-visible:ring-0 disabled:opacity-60"
                 disabled={busy}
               />
-              {/* 框内右下角操作钮:空闲=发送,busy=停止,同位置切换(肌肉记忆一致) */}
-              <div className="absolute right-2.5 bottom-2 flex items-center">
+            </div>
+
+            {/* 底部工具行(open-webui 同款:左侧工具区 + 右侧发送/停止) */}
+            <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
+              {/* 左侧:作答中打字反馈 + 跳过 */}
+              <div className="flex min-w-0 items-center gap-1.5">
+                {busy && (
+                  <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-primary/80">
+                    <span className="typing-dot size-1.5 rounded-full bg-current" />
+                    <span className="typing-dot size-1.5 rounded-full bg-current" style={{ animationDelay: '0.15s' }} />
+                    <span className="typing-dot size-1.5 rounded-full bg-current" style={{ animationDelay: '0.3s' }} />
+                    作答中…
+                  </span>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={skip}
+                  disabled={busy}
+                  title="跳过当前题,直接出下一题"
+                  aria-label="跳过此题"
+                  className="size-[30px] rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <SkipForward className="size-4" />
+                </Button>
+              </div>
+
+              {/* 右侧:停止 / 发送(open-webui 同款黑白反转圆钮,同位切换) */}
+              <div className="flex shrink-0 items-center">
                 {busy ? (
                   <Button
                     onClick={stop}
                     size="icon-sm"
                     title="停止生成"
                     aria-label="停止生成"
-                    className="size-8 animate-in fade-in-0 zoom-in-95 rounded-full bg-destructive text-white shadow-[0_2px_10px_-4px_color-mix(in_oklch,var(--destructive)_50%,transparent),inset_0_1px_0_color-mix(in_oklch,white_18%,transparent)] ring-4 ring-destructive/15 transition-all duration-200 hover:bg-destructive/85 hover:ring-destructive/25 active:scale-95 active:translate-y-px"
+                    className="size-[30px] animate-in fade-in-0 zoom-in-95 rounded-full bg-foreground p-0 text-background shadow-sm transition-all duration-200 hover:bg-foreground hover:opacity-85 active:scale-95 active:translate-y-px"
                   >
                     <Square className="size-3.5" fill="currentColor" />
                   </Button>
@@ -688,37 +689,16 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
                     size="icon-sm"
                     title="发送"
                     aria-label="发送"
+                    disabled={!input.trim()}
                     className={cn(
-                      'size-8 rounded-full bg-gradient-to-br from-primary to-blue-500 text-primary-foreground shadow-[0_2px_10px_-4px_color-mix(in_oklch,var(--primary)_55%,transparent)] transition-all duration-200 ease-out active:scale-95 dark:from-blue-400 dark:to-blue-600',
+                      'size-[30px] rounded-full p-0 transition-all duration-200 ease-out active:scale-95',
                       input.trim()
-                        ? 'scale-100 opacity-100 hover:scale-105 hover:brightness-110'
-                        : 'pointer-events-none scale-90 opacity-40',
+                        ? 'bg-foreground text-background shadow-sm hover:bg-foreground hover:opacity-85'
+                        : 'pointer-events-none bg-muted text-muted-foreground/50',
                     )}
                   >
                     <Send className="size-4" />
                   </Button>
-                )}
-              </div>
-            </div>
-
-            {/* 状态栏:快捷键提示 / 作答中 */}
-            <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
-              <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/70">
-                {busy ? (
-                  <span className="flex items-center gap-1.5 text-primary/80">
-                    <span className="typing-dot size-1.5 rounded-full bg-current" />
-                    <span className="typing-dot size-1.5 rounded-full bg-current" style={{ animationDelay: '0.15s' }} />
-                    <span className="typing-dot size-1.5 rounded-full bg-current" style={{ animationDelay: '0.3s' }} />
-                    AI 正在作答…
-                  </span>
-                ) : (
-                  <>
-                    <kbd className="rounded-[5px] border border-border bg-muted/70 px-1 py-px font-mono text-[10px] leading-none text-muted-foreground">Enter</kbd>
-                    <span>发送</span>
-                    <span className="text-muted-foreground/35">·</span>
-                    <kbd className="rounded-[5px] border border-border bg-muted/70 px-1 py-px font-mono text-[10px] leading-none text-muted-foreground">Shift + Enter</kbd>
-                    <span>换行</span>
-                  </>
                 )}
               </div>
             </div>

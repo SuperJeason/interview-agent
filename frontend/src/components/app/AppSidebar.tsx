@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  CalendarDays, MessagesSquare, Pencil, Plus, Search, Trash2, UserCircle,
+  CalendarDays, MessagesSquare, Pencil, Plus, Search, Trash2,
 } from 'lucide-react'
-import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav'
+import { SideNav, SideNavCollapseButton, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav'
 import { Divider } from '@astryxdesign/core/Divider'
 import { MoreMenu } from '@astryxdesign/core/MoreMenu'
 import { StatusDot } from '@astryxdesign/core/StatusDot'
@@ -14,17 +14,44 @@ import { Text } from '@astryxdesign/core/Text'
 import { NAV } from '@/components/app/nav'
 import ThemeToggle from '@/components/app/ThemeToggle'
 import UserMenu from '@/components/app/UserMenu'
+import UserAvatar from '@/components/app/UserAvatar'
 import RenameDialog from '@/components/app/RenameDialog'
 import type { InterviewListItem } from '@/lib/types'
 
 // XDS(SideNav)侧边栏:
-//   展开态:品牌头 → 新建面试 + 搜索(粘顶)→ 模块导航 → 分割线 → 会话分组(今天/昨天/更早,
-//   可折叠,行内 StatusDot + 轮数 Badge,悬停换 MoreMenu)→ 底部账号行 + 主题/头像图标栏
-//   折叠态:44px 图标栏(logo/新建/导航/分组弹出层/主题/头像),由 SideNav 内建折叠按钮控制
-//   会话行在折叠态自动隐藏(无 icon 的 SideNavItem 折叠时不渲染),日期分组变 hover 弹出层
+//   展开态:品牌头(logo + 右侧折叠按钮)→ 新建面试 + 搜索(粘顶)→ 模块导航 → 分割线
+//           → 会话分组(今天/昨天/近 7 天/近 30 天/更早,行尾 轮数 Badge + 进行中脉冲点/相对时间)
+//           → 底部用户卡行(头像 + 用户名,整行弹用户菜单,设置/退出收在菜单内)+ 右侧主题按钮
+//   折叠态:44px 图标栏(logo即展开按钮/新建/导航/头像/主题)——会话区不渲染,无会话图标
+//   会话行在折叠态自动隐藏(无 icon 的 SideNavItem 折叠时不渲染)
+//   open-webui 借鉴:底部用户卡、五段日期分组、行尾相对时间、Ctrl/Cmd+K 聚焦搜索、
+//   双击重命名、底部滚动淡出渐变
 
-function dayKey(d: Date) {
-  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+// ---- 相对时间(open-webui 同款:行尾 10px 灰色小字)----
+function formatTimeAgo(input: string): string {
+  const d = new Date(input)
+  const diff = Date.now() - +d
+  const m = Math.floor(diff / 60_000)
+  if (m < 1) return '刚刚'
+  if (m < 60) return `${m} 分钟前`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h} 小时前`
+  const days = Math.floor(h / 24)
+  if (days === 1) return '昨天'
+  if (days < 7) return `${days} 天前`
+  return `${d.getMonth() + 1}月${d.getDate()}日`
+}
+
+// ---- 分组粒度:今天 / 昨天 / 近 7 天 / 近 30 天 / 更早(open-webui 同款五段)----
+const DAY_MS = 86_400_000
+const GROUP_ORDER = ['今天', '昨天', '近 7 天', '近 30 天', '更早'] as const
+const GROUP_MAX_DAYS = [0, 1, 7, 30, Infinity]
+
+function dayDiff(input: string): number {
+  const d = new Date(input)
+  const now = new Date()
+  const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  return Math.floor((startOfDay(now) - startOfDay(d)) / DAY_MS)
 }
 
 // 激活指示条:open-webui/ChatGPT 形态的左侧蓝色 rail,标记当前会话。
@@ -64,7 +91,8 @@ function SidebarLogo() {
   )
 }
 
-// 单个会话行:标题截断 + 轮数 Badge + 状态点(进行中 accent 脉冲/已结束 neutral)。
+// 单个会话行:标题截断 + 轮数 Badge + 进行中脉冲点(已结束显示相对时间,open-webui 同款)。
+// 双击行打开重命名弹窗(open-webui 同款交互);
 // 行本体用 onClick 导航(按钮模式,避免嵌套锚点的默认跳转竞态);
 // MoreMenu 常驻 DOM、绝对定位悬浮于行右侧,visibility/pointer-events 控制显隐——
 // 不与行按钮嵌套,点击互不干扰,也无挂载/卸载竞态。
@@ -93,6 +121,7 @@ function ConversationRow({
       style={{ position: 'relative' }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onDoubleClick={() => setRenameOpen(true)}
     >
       <SideNavItem
         label={title}
@@ -100,14 +129,23 @@ function ConversationRow({
         isSelected={isActive}
         endContent={
           <HStack gap={1.5} vAlign="center" style={{ paddingInlineEnd: 'var(--spacing-2)' }}>
-            <Badge label={`${s.roundCount} 轮`} variant="neutral" />
             {!showMenu && (
-              <StatusDot
-                variant={inProgress ? 'accent' : 'neutral'}
-                isPulsing={inProgress}
-                label={inProgress ? '进行中' : '已结束'}
-                tooltip={[s.role, s.level, new Date(s.createdAt).toLocaleString()].filter(Boolean).join(' · ')}
-              />
+              <>
+                {/* 轮数常显;进行中脉冲点 / 其余显示相对时间;hover 时整组让位于操作菜单 */}
+                <Badge label={`${s.roundCount} 轮`} variant="neutral" />
+                {inProgress ? (
+                  <StatusDot
+                    variant="accent"
+                    isPulsing
+                    label="进行中"
+                    tooltip={[s.role, s.level, new Date(s.createdAt).toLocaleString()].filter(Boolean).join(' · ')}
+                  />
+                ) : (
+                  <Text size="2xs" color="secondary">
+                    <span title={new Date(s.createdAt).toLocaleString()}>{formatTimeAgo(s.createdAt)}</span>
+                  </Text>
+                )}
+              </>
             )}
           </HStack>
         }
@@ -177,6 +215,18 @@ export default function AppSidebar({
   username,
   onLogout,
 }: Props) {
+  // ---- Ctrl/Cmd+K 聚焦搜索(open-webui 同款快捷键)----
+  const searchRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        searchRef.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   // 过滤 + 按创建时间倒序(稳定排序,切换模块不重排)
   const sorted = useMemo(() => {
     const qq = q.trim().toLowerCase()
@@ -185,25 +235,23 @@ export default function AppSidebar({
     return [...list].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))
   }, [sessions, q])
 
-  // 按日期分组:今天 / 昨天 / 更早
+  // 按日期分组:今天 / 昨天 / 近 7 天 / 近 30 天 / 更早(open-webui 同款粒度)
   const groups = useMemo(() => {
     const byLabel = new Map<string, InterviewListItem[]>()
     for (const s of sorted) {
-      const d = new Date(s.createdAt)
-      const now = new Date()
-      let label: string
-      if (dayKey(d) === dayKey(now)) {
-        label = '今天'
-      } else {
-        const y = new Date(now)
-        y.setDate(now.getDate() - 1)
-        label = dayKey(d) === dayKey(y) ? '昨天' : '更早'
+      const diff = dayDiff(s.createdAt)
+      let label: string = GROUP_ORDER[0]
+      for (let i = 0; i < GROUP_MAX_DAYS.length; i++) {
+        if (diff <= GROUP_MAX_DAYS[i]) {
+          label = GROUP_ORDER[i]
+          break
+        }
       }
       const arr = byLabel.get(label) ?? []
       arr.push(s)
       byLabel.set(label, arr)
     }
-    return ['今天', '昨天', '更早']
+    return GROUP_ORDER
       .map((label) => ({ label, items: byLabel.get(label) ?? [] }))
       .filter((g) => g.items.length > 0)
   }, [sorted])
@@ -214,16 +262,32 @@ export default function AppSidebar({
   return (
     <aside className="hidden shrink-0 border-r border-sidebar-border bg-sidebar md:flex">
       <SideNav
-        collapsible={{ isCollapsed: collapsed, onCollapsedChange: onCollapsedChange }}
-        resizable={{ defaultWidth: 264, minWidth: 224, maxWidth: 400, autoSaveId: 'ia_sidebar_width' }}
+        collapsible={{ isCollapsed: collapsed, onCollapsedChange: onCollapsedChange, hasButton: false }}
+        resizable={{ defaultWidth: 304, minWidth: 264, maxWidth: 480, autoSaveId: 'ia_sidebar_width' }}
         header={
-          <SideNavHeading heading="面试助手" headingHref="/interviews" icon={<SidebarLogo />} />
+          collapsed ? (
+            /* 折叠态:logo 即展开按钮(点击 logo 展开侧边栏) */
+            <SideNavCollapseButton
+              className="flex size-9 items-center justify-center rounded-xl transition-colors hover:bg-sidebar-accent"
+            >
+              <SidebarLogo />
+            </SideNavCollapseButton>
+          ) : (
+            <SideNavHeading
+              heading="面试助手"
+              headingHref="/interviews"
+              icon={<SidebarLogo />}
+              headerEndContent={<SideNavCollapseButton />}
+            />
+          )
         }
         topContent={
           <>
+            {/* 顶部:新建面试(折叠按钮已移 logo 右侧,主题已移底部用户卡右侧) */}
             <SideNavItem label="新建面试" icon={Plus} href="/interviews?new=1" />
             {!collapsed && (
               <TextInput
+                ref={searchRef}
                 label="搜索会话"
                 isLabelHidden
                 size="sm"
@@ -238,15 +302,49 @@ export default function AppSidebar({
           </>
         }
         footer={
-          <SideNavSection title="账号" isHeaderHidden>
-            <SideNavItem label={username} icon={UserCircle} href="/settings" />
-          </SideNavSection>
-        }
-        footerIcons={
-          <>
-            <ThemeToggle />
-            <UserMenu username={username} onLogout={onLogout} />
-          </>
+          <div style={{ position: 'relative' }}>
+            {/* 滚动淡出(open-webui sidebar-bg-gradient-to-t 同款):渐变悬在滚动内容底部之上 */}
+            <div
+              aria-hidden
+              style={{
+                position: 'absolute',
+                insetInline: 0,
+                bottom: '100%',
+                height: 'var(--spacing-10)',
+                background: 'linear-gradient(to top, var(--sidebar) 12%, transparent)',
+                pointerEvents: 'none',
+              }}
+            />
+            {/* 底部:用户卡行 + 主题按钮(明暗切换在用户显示右侧);折叠态竖排:头像 / 主题
+                (展开入口在顶部 logo,点击 logo 即展开) */}
+            <div className={`flex items-center gap-1 ${collapsed ? 'flex-col' : ''}`}>
+              <UserMenu
+                username={username}
+                onLogout={onLogout}
+                trigger={
+                  collapsed ? (
+                    <button
+                      aria-label="用户菜单"
+                      title={username}
+                      className="flex size-9 cursor-pointer items-center justify-center self-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                    >
+                      <UserAvatar name={username} />
+                    </button>
+                  ) : (
+                    <button
+                      aria-label="用户菜单"
+                      title={username}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-xl px-2 py-1.5 transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                    >
+                      <UserAvatar name={username} size="sm" />
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{username}</span>
+                    </button>
+                  )
+                }
+              />
+              <ThemeToggle />
+            </div>
+          </div>
         }
       >
         <SideNavSection title="导航" isHeaderHidden>
@@ -263,42 +361,45 @@ export default function AppSidebar({
 
         <Divider />
 
-        <SideNavSection
-          title="会话"
-          endContent={sessions.length > 0 ? <Badge label={sessions.length} variant="neutral" /> : undefined}
-        >
-          {sorted.length === 0 ? (
-            <VStack gap={2} hAlign="center" style={{ paddingBlock: 'var(--spacing-8)', paddingInline: 'var(--spacing-2)' }}>
-              <Icon icon={MessagesSquare} size="md" color="disabled" />
-              <Text type="supporting" color="secondary" justify="center">
-                {q ? '没有匹配的会话' : '还没有会话,点「新建面试」开始'}
-              </Text>
-            </VStack>
-          ) : (
-            groups.map((g) => (
-              <SideNavItem
-                key={g.label}
-                label={g.label}
-                icon={CalendarDays}
-                endContent={<Badge label={g.items.length} variant="neutral" />}
-                collapsible={{ defaultIsCollapsed: false }}
-              >
-                <VStack gap={0.5}>
-                  {g.items.map((s) => (
-                    <ConversationRow
-                      key={s.id}
-                      s={s}
-                      isActive={s.id === activeId}
-                      onOpen={onOpenSession}
-                      onRename={onRename}
-                      onDelete={onDelete}
-                    />
-                  ))}
-                </VStack>
-              </SideNavItem>
-            ))
-          )}
-        </SideNavSection>
+        {/* 会话区:折叠态不渲染(用户要求:收缩时无会话图标入口,滚动区只剩导航) */}
+        {!collapsed && (
+          <SideNavSection
+            title="会话"
+            endContent={sessions.length > 0 ? <Badge label={sessions.length} variant="neutral" /> : undefined}
+          >
+            {sorted.length === 0 ? (
+              <VStack gap={2} hAlign="center" style={{ paddingBlock: 'var(--spacing-8)', paddingInline: 'var(--spacing-2)' }}>
+                <Icon icon={MessagesSquare} size="md" color="disabled" />
+                <Text type="supporting" color="secondary" justify="center">
+                  {q ? '没有匹配的会话' : '还没有会话,点「新建面试」开始'}
+                </Text>
+              </VStack>
+            ) : (
+              groups.map((g) => (
+                <SideNavItem
+                  key={g.label}
+                  label={g.label}
+                  icon={CalendarDays}
+                  endContent={<Badge label={g.items.length} variant="neutral" />}
+                  collapsible={{ defaultIsCollapsed: false }}
+                >
+                  <VStack gap={0.5}>
+                    {g.items.map((s) => (
+                      <ConversationRow
+                        key={s.id}
+                        s={s}
+                        isActive={s.id === activeId}
+                        onOpen={onOpenSession}
+                        onRename={onRename}
+                        onDelete={onDelete}
+                      />
+                    ))}
+                  </VStack>
+                </SideNavItem>
+              ))
+            )}
+          </SideNavSection>
+        )}
       </SideNav>
     </aside>
   )
