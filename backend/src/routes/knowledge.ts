@@ -88,7 +88,8 @@ export function createKnowledgeRouter(cfg: AppConfig, auth: AuthService, embedQu
       .groupBy(knowledgeDocs.id)
       .orderBy(desc(knowledgeDocs.createdAt))
       .limit(200);
-    return c.json(rows);
+    // pg 驱动把 count 聚合返回为 bigint 字符串,统一转 number(前端依赖数值比较)
+    return c.json(rows.map((r) => ({ ...r, chunkCount: Number(r.chunkCount), embeddedCount: Number(r.embeddedCount) })));
   });
 
   // 删除(连带 chunks 级联)
