@@ -80,6 +80,17 @@ export default function Layout() {
     load()
   }, [load, loc.pathname])
 
+  // 新建面试乐观插入:创建成功即出现在列表顶部,不等列表刷新(消除跳转后「会话才产生」的延迟感)
+  useEffect(() => {
+    const onCreated = (e: Event) => {
+      const detail = (e as CustomEvent<InterviewListItem>).detail
+      if (!detail?.id) return
+      setSessions((prev) => [detail, ...prev.filter((s) => s.id !== detail.id)])
+    }
+    window.addEventListener('interview:created', onCreated as EventListener)
+    return () => window.removeEventListener('interview:created', onCreated as EventListener)
+  }, [])
+
   const activeId = loc.pathname.match(/^\/interviews\/([^/]+)/)?.[1] ?? null
   // 会话列表全模块常显(open-webui 侧栏形态):简历/历史/记忆/设置页同样保留
   // 页面切换动画 key:按路由模式(参数归一)变化,仅跨页面切换时重放动画

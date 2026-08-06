@@ -94,6 +94,20 @@ export default function InterviewList() {
       })
       setOpen(false)
       toast.success('面试已创建,评分卡定制中')
+      // 侧边栏乐观插入新会话(避免跳转后列表刷新延迟,造成「会话才产生」的错觉)
+      window.dispatchEvent(
+        new CustomEvent('interview:created', {
+          detail: {
+            id: d.id,
+            role: fRole,
+            level: fLevel,
+            company: fCompany || '',
+            status: 'in_progress',
+            roundCount: 1,
+            createdAt: new Date().toISOString(),
+          },
+        }),
+      )
       // 创建响应自带完整首题 state:随路由带过去预填渲染,跳转即见首题,免二次请求空窗
       nav(`/interviews/${d.id}`, { state: { initial: d.state } })
     } catch (e) {
