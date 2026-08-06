@@ -13,7 +13,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import type { InterviewListItem } from '@/lib/types'
 
 // 应用壳:仿 open-webui(ChatGPT 形态)的单条侧边栏
-//   展开态:顶行(品牌+折叠开关)→ 新建面试/搜索(仅面试模块)→ 模块导航
+//   展开态:顶行(单行品牌+折叠开关)→ 搜索+新建(单行合并)→ 模块导航
 //           → 分割线 → 会话列表(按时间分组)→ 底部用户栏(永远钉底)
 //   折叠态:收成 42px 图标栏(logo + 新建 + 导航图标 + 主题 + 头像)
 //   移动端:细顶栏 + 底部标签栏
@@ -130,52 +130,53 @@ export default function Layout() {
         >
           {/* ---------- 展开态 ---------- */}
           <div className={cn('flex h-full w-64 flex-col', collapsed && 'md:hidden')}>
-            {/* 顶行:品牌 + 折叠开关(open-webui 同款) */}
-            <div className="flex items-center gap-1 px-3 pb-2 pt-4">
+            {/* 顶行:品牌(单行,去副标题)+ 折叠开关 */}
+            <div className="flex items-center gap-1 px-3 pb-2.5 pt-3.5">
               <NavLink
                 to="/interviews"
                 aria-label="面试助手"
-                className="flex min-w-0 items-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                className="flex min-w-0 flex-1 items-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
               >
-                <Brand />
+                <Brand compact />
               </NavLink>
               <button
                 onClick={() => setCollapsed(true)}
                 title="收起侧边栏"
                 aria-label="收起侧边栏"
-                className="ml-auto flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
               >
                 <PanelLeftClose className="size-4" />
               </button>
             </div>
 
-            {/* 新建面试 + 搜索会话(全模块常显) */}
-            <div className="flex flex-col gap-2 px-2.5 pt-1 pb-3">
-                <button
-                  onClick={() => nav('/interviews?new=1')}
-                  className="flex h-9 shrink-0 items-center gap-2 rounded-lg bg-gradient-to-br from-primary to-blue-500 px-3 text-[13px] font-semibold text-primary-foreground shadow-[inset_0_1px_0_0_color-mix(in_oklch,white_16%,transparent),0_2px_10px_-4px_color-mix(in_oklch,var(--primary)_55%,transparent),0_6px_16px_-8px_color-mix(in_oklch,var(--primary)_35%,transparent)] transition-all duration-200 ease-out hover:-translate-y-px hover:brightness-110 hover:shadow-[inset_0_1px_0_0_color-mix(in_oklch,white_22%,transparent),0_3px_14px_-4px_color-mix(in_oklch,var(--primary)_65%,transparent),0_8px_20px_-8px_color-mix(in_oklch,var(--primary)_45%,transparent)] active:translate-y-0 active:scale-[0.97] dark:from-blue-400 dark:to-blue-600"
-                >
-                  <Plus className="size-4" strokeWidth={2.4} />
-                  新建面试
-                </button>
-                <div className="flex items-center gap-1.5 rounded-lg border border-input bg-card px-2.5 transition-all focus-within:border-primary/45 focus-within:ring-2 focus-within:ring-primary/15">
-                  <Search className="size-3.5 shrink-0 text-muted-foreground" />
-                  <input
-                    value={q}
-                    onChange={(e) => setQ(e.target.value)}
-                    placeholder="搜索会话…"
-                    className="h-8 w-full bg-transparent text-[13px] outline-none placeholder:text-muted-foreground/70"
-                  />
-                  {q && (
-                    <button
-                      onClick={() => setQ('')}
-                      aria-label="清空搜索"
-                      className="flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
-                    >
-                      <X className="size-3" />
-                    </button>
-                  )}
-                </div>
+            {/* 新建面试 + 搜索会话:合并为一行(搜索为主,新建为安静的图标按钮) */}
+            <div className="flex items-center gap-1.5 px-2.5 pb-3 pt-0.5">
+              <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg bg-sidebar-accent/50 px-2.5 transition-colors duration-200 focus-within:bg-sidebar-accent/80 focus-within:ring-2 focus-within:ring-primary/15">
+                <Search className="size-4 shrink-0 text-muted-foreground/70" />
+                <input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="搜索会话…"
+                  className="h-full min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground/60"
+                />
+                {q && (
+                  <button
+                    onClick={() => setQ('')}
+                    aria-label="清空搜索"
+                    className="flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
+                  >
+                    <X className="size-3" />
+                  </button>
+                )}
+              </div>
+              <button
+                onClick={() => nav('/interviews?new=1')}
+                title="新建面试"
+                aria-label="新建面试"
+                className="flex size-9 shrink-0 items-center justify-center rounded-lg text-primary transition-all duration-200 hover:bg-primary/10 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              >
+                <Plus className="size-[18px]" strokeWidth={2.2} />
+              </button>
             </div>
 
             {/* 模块导航:激活项浅蓝高亮,切换模块只改这里,会话列表不动 */}
@@ -186,17 +187,17 @@ export default function Layout() {
                   to={n.to}
                   className={({ isActive }) =>
                     cn(
-                      'flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13.5px] font-medium transition-colors duration-150',
+                      'flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors duration-150',
                       'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
                       isActive
                         ? 'bg-primary/10 text-primary'
-                        : 'text-foreground/80 hover:bg-sidebar-accent hover:text-foreground',
+                        : 'text-foreground/75 hover:bg-sidebar-accent hover:text-foreground',
                     )
                   }
                 >
                   {({ isActive }) => (
                     <>
-                      <n.icon className="size-[17px] shrink-0" strokeWidth={isActive ? 2.2 : 1.9} />
+                      <n.icon className="size-4 shrink-0" strokeWidth={isActive ? 2.2 : 2} />
                       <span className="truncate">{n.label}</span>
                     </>
                   )}
