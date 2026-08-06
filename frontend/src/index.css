@@ -525,3 +525,28 @@ body {
   /* 任务列表(GFM) */
   .markdown-body input[type='checkbox'] { margin-right: 0.4em; vertical-align: -0.15em; }
 }
+
+/* ============================================================
+   XDS(Astryx)语义 token 对齐应用主题
+   Astryx 组件(侧边栏/菜单/弹窗/输入框)沿用同一套品牌 token:
+   accent→品牌蓝,边框/成功/错误/浮层跟随应用变量,字体走应用字体栈。
+   置于 :root 末尾(后于 shadcn token 块),同优先级后写者胜,压过 astryx.css 的 :root。
+   ============================================================ */
+:root {
+  --color-accent: var(--primary);
+  --color-on-accent: var(--primary-foreground);
+  --color-text-accent: var(--primary);
+  --color-icon-accent: var(--primary);
+  --color-success: var(--success);
+  --color-error: var(--destructive);
+  --color-border: var(--border);
+  --color-border-emphasized: var(--border);
+  --color-neutral: color-mix(in srgb, var(--primary) 12%, transparent);
+  --color-background-popover: var(--popover);
+  --color-background-muted: var(--muted);
+  --color-overlay-hover: var(--muted);
+  --color-overlay-pressed: color-mix(in srgb, var(--muted) 65%, var(--muted-foreground));
+  --font-family-body: var(--font-sans);
+  --font-family-heading: var(--font-sans);
+  --font-family-code: var(--font-mono);
+}

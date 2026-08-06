@@ -111,13 +111,14 @@ export default function HistoryList() {
                   <ArrowUpRight className="size-3.5" />
                 </span>
               </button>
-              {/* 会话操作菜单:重命名 + 删除(悬停出现) */}
-              <SessionActionsMenu
-                name={iv.name || `${iv.role || '未知岗位'} · ${iv.level}`}
-                onRename={(n) => renameSession(iv.id, n)}
-                onDelete={() => setDeleteTarget(iv)}
-                className="absolute top-3.5 right-3 z-10 size-7 rounded-lg bg-transparent opacity-0 transition-all duration-150 hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
-              />
+              {/* 会话操作菜单:重命名 + 删除(悬停/键盘聚焦出现) */}
+              <span className="absolute top-3.5 right-3 z-10 opacity-0 transition-all duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
+                <SessionActionsMenu
+                  name={iv.name || `${iv.role || '未知岗位'} · ${iv.level}`}
+                  onRename={(n) => renameSession(iv.id, n)}
+                  onDelete={() => setDeleteTarget(iv)}
+                />
+              </span>
             </div>
           ))}
         </div>

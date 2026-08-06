@@ -1,31 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { MessagesSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from 'lucide-react'
 import { getToken, setToken, getRefreshToken, api, ApiError } from '@/lib/api'
-import { cn } from '@/lib/utils'
 import Brand from '@/components/app/Brand'
 import AmbientBackground from '@/components/app/AmbientBackground'
+import AppSidebar from '@/components/app/AppSidebar'
 import ConfirmDialog from '@/components/app/ConfirmDialog'
-import SessionActionsMenu from '@/components/app/SessionActionsMenu'
 import ThemeToggle from '@/components/app/ThemeToggle'
 import UserMenu from '@/components/app/UserMenu'
 import MobileTabBar from '@/components/app/MobileTabBar'
-import { NAV } from '@/components/app/nav'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { toast } from 'sonner'
 import type { InterviewListItem } from '@/lib/types'
 
-// 应用壳:仿 open-webui(ChatGPT 形态)的单条侧边栏
-//   展开态:顶行(单行品牌+折叠开关)→ 搜索+新建(单行合并)→ 模块导航
-//           → 分割线 → 会话列表(按时间分组)→ 底部用户栏(永远钉底)
-//   折叠态:收成 42px 图标栏(logo + 新建 + 导航图标 + 主题 + 头像)
-//   移动端:细顶栏 + 底部标签栏
+// 应用壳:仿 open-webui(ChatGPT 形态)的单条侧边栏(XDS SideNav)
+//   展开态:品牌头 → 新建面试+搜索(粘顶)→ 模块导航 → 分割线 → 会话列表(按时间分组)
+//           → 底部账号区 + 主题/头像(永远钉底),支持拖拽调宽、折叠成 44px 图标栏
+//   移动端:细顶栏 + 底部标签栏(侧边栏隐藏)
 const USERNAME_KEY = 'ia_username'
 const SIDEBAR_KEY = 'ia_sidebar_collapsed'
-
-function dayKey(d: Date) {
-  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
-}
 
 export default function Layout() {
   const loc = useLocation()
@@ -128,295 +119,26 @@ export default function Layout() {
   // 页面切换动画 key:按路由模式(参数归一)变化,仅跨页面切换时重放动画
   const routeKey = loc.pathname.replace(/\/[0-9a-fA-F-]{36}(?=\/|$)/, '/:id')
 
-  // 过滤 + 按创建时间倒序(稳定排序,切换模块不重排)
-  const sorted = useMemo(() => {
-    const qq = q.trim().toLowerCase()
-    let list = sessions
-    if (qq) list = list.filter((s) => `${s.role}${s.level}${s.company}${s.name ?? ''}`.toLowerCase().includes(qq))
-    return [...list].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))
-  }, [sessions, q])
-
-  // 按日期分组:今天 / 昨天 / 更早(open-webui 形态)
-  const groups = useMemo(() => {
-    const byLabel = new Map<string, InterviewListItem[]>()
-    for (const s of sorted) {
-      const d = new Date(s.createdAt)
-      const now = new Date()
-      let label: string
-      if (dayKey(d) === dayKey(now)) {
-        label = '今天'
-      } else {
-        const y = new Date(now)
-        y.setDate(now.getDate() - 1)
-        label = dayKey(d) === dayKey(y) ? '昨天' : '更早'
-      }
-      const arr = byLabel.get(label) ?? []
-      arr.push(s)
-      byLabel.set(label, arr)
-    }
-    return ['今天', '昨天', '更早']
-      .map((label) => ({ label, items: byLabel.get(label) ?? [] }))
-      .filter((g) => g.items.length > 0)
-  }, [sorted])
-
   return (
     <div className="relative flex h-full flex-col bg-background text-foreground">
       <AmbientBackground />
 
       <div className="relative z-10 flex min-h-0 flex-1 flex-col md:flex-row">
-        {/* 侧边栏:展开 = 品牌/搜索/导航/会话/用户;折叠 = 44px 图标栏(真正收缩) */}
-        <aside
-          className={cn(
-            'hidden shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar transition-[width] duration-300 md:flex',
-            collapsed ? 'md:w-11' : 'md:w-64',
-          )}
-        >
-          {/* ---------- 展开态 ---------- */}
-          <div className={cn('flex h-full w-64 flex-col', collapsed && 'md:hidden')}>
-            {/* 顶行:品牌(单行,去副标题)+ 折叠开关 */}
-            <div className="flex items-center gap-1 px-3 pb-2.5 pt-3.5">
-              <NavLink
-                to="/interviews"
-                aria-label="面试助手"
-                className="flex min-w-0 flex-1 items-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-              >
-                <Brand compact />
-              </NavLink>
-              <button
-                onClick={() => setCollapsed(true)}
-                title="收起侧边栏"
-                aria-label="收起侧边栏"
-                className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-              >
-                <PanelLeftClose className="size-4" />
-              </button>
-            </div>
-
-            {/* 新建面试 + 搜索会话:合并为一行(搜索为主,新建为安静的图标按钮) */}
-            <div className="flex items-center gap-1.5 px-2.5 pb-3 pt-0.5">
-              <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg bg-sidebar-accent/50 px-2.5 transition-colors duration-200 focus-within:bg-sidebar-accent/80 focus-within:ring-2 focus-within:ring-primary/15">
-                <Search className="size-4 shrink-0 text-muted-foreground/70" />
-                <input
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
-                  placeholder="搜索会话…"
-                  className="h-full min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground/60"
-                />
-                {q && (
-                  <button
-                    onClick={() => setQ('')}
-                    aria-label="清空搜索"
-                    className="flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
-                  >
-                    <X className="size-3" />
-                  </button>
-                )}
-              </div>
-              <button
-                onClick={() => nav('/interviews?new=1')}
-                title="新建面试"
-                aria-label="新建面试"
-                className="flex size-9 shrink-0 items-center justify-center rounded-lg text-primary transition-all duration-200 hover:bg-primary/10 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-              >
-                <Plus className="size-[18px]" strokeWidth={2.2} />
-              </button>
-            </div>
-
-            {/* 模块导航:激活项浅蓝高亮,切换模块只改这里,会话列表不动 */}
-            <nav aria-label="主导航" className="flex flex-col gap-0.5 px-2">
-              {NAV.map((n) => (
-                <NavLink
-                  key={n.to}
-                  to={n.to}
-                  className={({ isActive }) =>
-                    cn(
-                      'flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors duration-150',
-                      'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
-                      isActive
-                        ? 'bg-primary/10 text-primary'
-                        : 'text-foreground/75 hover:bg-sidebar-accent hover:text-foreground',
-                    )
-                  }
-                >
-                  {({ isActive }) => (
-                    <>
-                      <n.icon className="size-4 shrink-0" strokeWidth={isActive ? 2.2 : 2} />
-                      <span className="truncate">{n.label}</span>
-                    </>
-                  )}
-                </NavLink>
-              ))}
-            </nav>
-
-            {/* 分割线 + 会话列表(全模块常显) */}
-            <>
-              <div className="mx-3 mt-3 border-t border-sidebar-border" />
-              <div className="flex items-center gap-1.5 px-4 pb-1.5 pt-3">
-                <span className="kicker">会话</span>
-                {sessions.length > 0 && (
-                  <span className="tnum rounded-full bg-sidebar-accent px-1.5 py-px text-[10px] font-medium text-muted-foreground">
-                    {sessions.length}
-                  </span>
-                )}
-              </div>
-            </>
-
-            <ScrollArea className="min-h-0 flex-1 px-2 pb-3">
-                {sorted.length === 0 ? (
-                  <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
-                    <MessagesSquare className="size-5 text-muted-foreground/40" />
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {q ? '没有匹配的会话' : '还没有会话,点「新建面试」开始'}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    {groups.map((g) => (
-                      <section key={g.label}>
-                        <div className="flex items-center gap-1.5 px-2.5 pb-1.5 pt-1">
-                          <span className="text-[10.5px] font-semibold tracking-wide text-muted-foreground/90">
-                            {g.label}
-                          </span>
-                          <span className="tnum text-[10px] text-muted-foreground/60">{g.items.length}</span>
-                        </div>
-                        <div className="flex flex-col gap-0.5">
-                          {g.items.map((s) => {
-                            const on = s.id === activeId
-                            const sub = [
-                              s.name ? `${s.role || '未知岗位'} · ${s.level}` : null,
-                              s.status === 'in_progress' ? '进行中' : '已结束',
-                              new Date(s.createdAt).toLocaleString(),
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')
-                            return (
-                              <div key={s.id} className="group relative">
-                                <button
-                                  onClick={() => nav(`/interviews/${s.id}`)}
-                                  aria-current={on ? 'true' : undefined}
-                                  className={cn(
-                                    'relative flex w-full flex-col gap-1 rounded-lg py-2 pl-3 pr-8 text-left transition-all duration-150 hover:translate-x-0.5',
-                                    'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
-                                    on ? 'bg-primary/10' : 'hover:bg-sidebar-accent',
-                                  )}
-                                >
-                                  {on && (
-                                    <span className="rail-indicator-bar absolute top-1/2 left-0 h-5 w-0.5 -translate-y-1/2 rounded-full bg-primary" />
-                                  )}
-                                  <span className="flex items-center gap-1.5">
-                                    <span
-                                      className={cn(
-                                        'size-1.5 shrink-0 rounded-full',
-                                        s.status === 'in_progress' ? 'dot-live bg-emerald-500' : 'bg-muted-foreground/40',
-                                      )}
-                                    />
-                                    <span
-                                      className={cn(
-                                        'min-w-0 flex-1 truncate text-[13px] font-medium',
-                                        on ? 'text-primary' : 'text-foreground',
-                                      )}
-                                    >
-                                      {s.name || `${s.role || '未知岗位'} · ${s.level}`}
-                                    </span>
-                                    <span className="tnum shrink-0 text-[10px] text-muted-foreground/80">
-                                      {s.roundCount} 轮
-                                    </span>
-                                  </span>
-                                  <span className="tnum truncate pl-3 text-[11px] text-muted-foreground">{sub}</span>
-                                </button>
-                                {/* 会话操作菜单:重命名 + 删除(悬停出现,防误触) */}
-                                <SessionActionsMenu
-                                  name={s.name || `${s.role || '未知岗位'} · ${s.level}`}
-                                  onRename={(n) => renameSession(s.id, n)}
-                                  onDelete={() => setDeleteTarget(s)}
-                                  className="absolute top-1/2 right-1.5 z-10 -translate-y-1/2 bg-transparent opacity-0 transition-all duration-150 hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
-                                />
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </section>
-                    ))}
-                  </div>
-                )}
-              </ScrollArea>
-
-            {/* 底部用户栏:永远钉在底部 */}
-            <div className="flex items-center gap-2 border-t border-sidebar-border px-2.5 py-2">
-              <UserMenu username={username} onLogout={logout} />
-              <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{username}</span>
-              <ThemeToggle className="size-8 rounded-lg" />
-            </div>
-          </div>
-
-          {/* ---------- 折叠态:44px 图标栏(logo + 新建 + 导航图标 + 主题 + 用户) ---------- */}
-          <div className={cn('h-full w-11 flex-col items-center py-2.5', collapsed ? 'md:flex' : 'hidden')}>
-            {/* logo 即展开开关(hover 换展开图标) */}
-            <button
-              onClick={() => setCollapsed(false)}
-              title="展开侧边栏"
-              aria-label="展开侧边栏"
-              className="group relative flex size-9 items-center justify-center rounded-lg transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-            >
-              <img
-                src="/logo.svg"
-                alt="面试助手"
-                draggable={false}
-                className="size-6 shrink-0 rounded-lg transition-opacity duration-150 group-hover:opacity-0 dark:hidden"
-              />
-              <img
-                src="/logo-dark.svg"
-                alt=""
-                aria-hidden
-                draggable={false}
-                className="hidden size-6 shrink-0 rounded-lg transition-opacity duration-150 group-hover:opacity-0 dark:block"
-              />
-              <PanelLeftOpen className="absolute size-4 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100" />
-            </button>
-
-            {/* 新建面试:紧凑图标按钮 */}
-            <button
-              onClick={() => nav('/interviews?new=1')}
-              title="新建面试"
-              aria-label="新建面试"
-              className="mt-1.5 flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-            >
-              <Plus className="size-[18px]" strokeWidth={2.2} />
-            </button>
-
-            {/* 模块导航:图标 + tooltip */}
-            <nav aria-label="主导航" className="mt-3 flex flex-col items-center gap-1">
-              {NAV.map((n) => (
-                <NavLink
-                  key={n.to}
-                  to={n.to}
-                  title={n.label}
-                  aria-label={n.label}
-                  className={({ isActive }) =>
-                    cn(
-                      'flex size-9 items-center justify-center rounded-lg transition-all duration-200',
-                      'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
-                      'active:scale-95',
-                      isActive
-                        ? 'bg-primary/10 text-primary'
-                        : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
-                    )
-                  }
-                >
-                  <n.icon className="size-[18px]" strokeWidth={1.9} />
-                </NavLink>
-              ))}
-            </nav>
-
-            <div className="flex-1" />
-
-            {/* 底部:主题 + 用户 */}
-            <ThemeToggle className="size-9 rounded-lg" />
-            <div className="mt-1">
-              <UserMenu username={username} onLogout={logout} />
-            </div>
-          </div>
-        </aside>
+        {/* 侧边栏:XDS SideNav(品牌/新建/搜索/导航/会话分组/账号),折叠与调宽由 SideNav 接管 */}
+        <AppSidebar
+          collapsed={collapsed}
+          onCollapsedChange={setCollapsed}
+          q={q}
+          onQChange={setQ}
+          sessions={sessions}
+          pathname={loc.pathname}
+          activeId={activeId}
+          onOpenSession={(id) => nav(`/interviews/${id}`)}
+          onRename={renameSession}
+          onDelete={setDeleteTarget}
+          username={username}
+          onLogout={logout}
+        />
 
         {/* 主区:移动端细顶栏 + 页面内容 */}
         <main className="flex min-w-0 flex-1 flex-col">

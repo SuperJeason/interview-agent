@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
+import { Button } from '@astryxdesign/core/Button'
+import { HStack, VStack } from '@astryxdesign/core/Stack'
+import { Icon } from '@astryxdesign/core/Icon'
+import { Text } from '@astryxdesign/core/Text'
 
 interface Props {
   open: boolean
@@ -16,31 +17,32 @@ interface Props {
   icon?: ReactNode
 }
 
-// 危险操作确认弹窗(删除会话等):统一视觉与交互,防误触
+// 危险操作确认弹窗(XDS Dialog):统一视觉与交互,防误触。
+// purpose="required" 禁用 Esc 与 backdrop 点击关闭,必须显式选择。
 export default function ConfirmDialog({
   open, onOpenChange, title, description, confirmText = '确认删除', loading = false, onConfirm, icon,
 }: Props) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="rounded-xl sm:max-w-md">
-        <DialogHeader className="flex flex-row items-start gap-3">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-destructive/10 text-destructive">
-            {icon ?? <AlertTriangle className="size-5" />}
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <DialogTitle className="text-[15px] font-semibold tracking-tight">{title}</DialogTitle>
-            <DialogDescription className="text-[13px] leading-relaxed">{description}</DialogDescription>
-          </div>
-        </DialogHeader>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} className="rounded-lg">
-            取消
-          </Button>
-          <Button variant="destructive" onClick={onConfirm} disabled={loading} className="rounded-lg">
-            {loading ? '删除中…' : confirmText}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+    <Dialog isOpen={open} onOpenChange={onOpenChange} purpose="required" width={420}>
+      <DialogHeader
+        title={title}
+        onOpenChange={onOpenChange}
+        startContent={icon ?? <Icon icon={AlertTriangle} color="error" size="lg" />}
+      />
+      <VStack gap={3} style={{ paddingTop: 'var(--spacing-3)' }}>
+        <Text type="body" color="secondary" display="block">
+          {description}
+        </Text>
+        <HStack gap={2} hAlign="end">
+          <Button label="取消" variant="ghost" onClick={() => onOpenChange(false)} />
+          <Button
+            label={loading ? '删除中…' : confirmText}
+            variant="destructive"
+            isLoading={loading}
+            onClick={onConfirm}
+          />
+        </HStack>
+      </VStack>
     </Dialog>
   )
 }

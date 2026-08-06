@@ -204,7 +204,6 @@ export default function HistoryDetail() {
           name="复盘报告"
           onRename={renameConversation}
           onDelete={() => setConfirmDelete(true)}
-          className="size-8 rounded-lg hover:bg-destructive/10 hover:text-destructive"
         />
         <Button
           variant="outline"

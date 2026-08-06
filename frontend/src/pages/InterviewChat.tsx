@@ -449,7 +449,6 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
             name={state?.config.role && state?.config.level ? `${state.config.role} · ${state.config.level}` : '会话'}
             onRename={renameConversation}
             onDelete={() => setConfirmDelete(true)}
-            className="size-8 rounded-lg hover:bg-destructive/10 hover:text-destructive"
           />
           {report && (
             <Button
