@@ -152,3 +152,48 @@ describe('LLMService.streamJson', () => {
     expect((complete as any).next_question).toBe('流式出的题');
   });
 });
+
+// ============ 动作级模型策略(Pi Model 策略思路) ============
+
+describe('LLMService 动作级模型策略', () => {
+  function policyService(policy: Record<string, { model?: string; temperature?: number; maxTokens?: number }> | undefined, fetchMock: ReturnType<typeof vi.fn>) {
+    return new LLMService({
+      providers: [{ id: 'p1', apiKey: 'k', baseUrl: 'https://a.test', defaultModel: 'default-model' }],
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      onCall: () => {},
+      modelPolicy: policy,
+    });
+  }
+  function lastBody(fetchMock: ReturnType<typeof vi.fn>): Record<string, unknown> {
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    return JSON.parse(String(init?.body)) as Record<string, unknown>;
+  }
+  const ok = { action: 'new_question', next_question: null, directions: ['x'], reason: 'r' };
+
+  it('策略表按 trace.action 覆盖 model(provider 默认被替换)', async () => {
+    const fetchMock = vi.fn(async () => okResponse(ok));
+    const svc = policyService({ decide: { model: 'fast-model', temperature: 0.1 } }, fetchMock);
+    await svc.jsonCall({ ...baseOpts, trace: { action: 'decide' } });
+    const body = lastBody(fetchMock);
+    expect(body.model).toBe('fast-model');
+    expect(body.temperature).toBe(0.1);
+  });
+
+  it('调用点显式 model/temperature 优先于策略表', async () => {
+    const fetchMock = vi.fn(async () => okResponse(ok));
+    const svc = policyService({ decide: { model: 'policy-model', temperature: 0.1 } }, fetchMock);
+    await svc.jsonCall({ ...baseOpts, model: 'explicit-model', temperature: 0.9, trace: { action: 'decide' } });
+    const body = lastBody(fetchMock);
+    expect(body.model).toBe('explicit-model');
+    expect(body.temperature).toBe(0.9);
+  });
+
+  it('未知 action 走 provider 默认模型 + 网关默认温度 0.2', async () => {
+    const fetchMock = vi.fn(async () => okResponse(ok));
+    const svc = policyService(undefined, fetchMock);
+    await svc.jsonCall({ ...baseOpts, trace: { action: 'unknown_action' } });
+    const body = lastBody(fetchMock);
+    expect(body.model).toBe('default-model');
+    expect(body.temperature).toBe(0.2);
+  });
+});

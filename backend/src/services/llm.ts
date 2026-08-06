@@ -79,7 +79,7 @@ export interface CallRecord {
 }
 
 export interface ProviderConfig {
-  id: 'deepseek' | 'qwen' | 'openai';
+  id: string; // 内置 deepseek/qwen/openai;PROVIDERS_JSON 可注册任意 id
   apiKey: string;
   baseUrl: string; // 不含 /chat/completions
   defaultModel: string;
@@ -89,6 +89,55 @@ export interface LLMServiceDeps {
   providers: ProviderConfig[];
   fetchImpl?: typeof fetch;
   onCall?: (record: CallRecord) => void; // 日志/用量钩子(生产:console + redis)
+  modelPolicy?: Record<string, ActionModelPolicy>; // 动作级模型策略(按 trace.action 覆盖)
+}
+
+// ============ 动作级模型策略(Pi Model 策略思路:配置驱动,重启生效) ============
+
+// 每个动作的模型覆盖:model 缺省 → DEFAULT_MODEL → provider 默认;
+// temperature/maxTokens 缺省 → 调用点显式值 → 网关默认。
+export interface ActionModelPolicy {
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+}
+
+// 内置默认策略:温度与各调用点现状对齐;model 留空 = 跟随全局默认模型
+const DEFAULT_MODEL_POLICY: Record<string, ActionModelPolicy> = {
+  resume_parse: { temperature: 0.1 },
+  resume_review: { temperature: 0.1 },
+  rubric_generate: { temperature: 0.3 },
+  evaluate: { temperature: 0.2 },
+  decide: { temperature: 0.4 },
+  debrief: { temperature: 0.3 },
+  report_chat: {},
+  memory_compact: { temperature: 0.2 },
+};
+
+// MODEL_POLICY_JSON 覆盖内置策略(未知动作原样透传)
+function parseModelPolicy(json?: string): Record<string, ActionModelPolicy> {
+  if (!json) return {};
+  try {
+    const parsed = JSON.parse(json) as Record<string, ActionModelPolicy>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) {
+    console.warn(`[llm] MODEL_POLICY_JSON 解析失败,使用内置策略: ${e instanceof Error ? e.message : e}`);
+    return {};
+  }
+}
+
+// PROVIDERS_JSON:显式注册任意 OpenAI 兼容 provider
+function parseProvidersJson(json?: string): ProviderConfig[] {
+  if (!json) return [];
+  try {
+    const list = JSON.parse(json) as Array<{ id?: string; baseUrl?: string; apiKey?: string; defaultModel?: string }>;
+    return list
+      .filter((p) => p.id && p.baseUrl && p.apiKey)
+      .map((p) => ({ id: p.id!, apiKey: p.apiKey!, baseUrl: p.baseUrl!, defaultModel: p.defaultModel ?? '' }));
+  } catch (e) {
+    console.warn(`[llm] PROVIDERS_JSON 解析失败,忽略: ${e instanceof Error ? e.message : e}`);
+    return [];
+  }
 }
 
 const JSON_MODE_BODY = { type: 'json_object' as const };
@@ -99,20 +148,27 @@ export class LLMService {
   private providers: ProviderConfig[];
   private fetchImpl: typeof fetch;
   private onCall?: (record: CallRecord) => void;
+  private modelPolicy: Record<string, ActionModelPolicy>;
 
   constructor(deps: LLMServiceDeps) {
     if (deps.providers.length === 0) {
-      throw new LLMError('未配置任何 LLM provider(请在 .env 设置 DEEPSEEK_API_KEY / QWEN_API_KEY / OPENAI_API_KEY)', undefined, false);
+      throw new LLMError('未配置任何 LLM provider(请在 .env 设置 DEEPSEEK_API_KEY / QWEN_API_KEY / OPENAI_API_KEY 或 PROVIDERS_JSON)', undefined, false);
     }
     this.providers = deps.providers;
     this.fetchImpl = deps.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.onCall = deps.onCall;
+    this.modelPolicy = deps.modelPolicy ?? {};
   }
 
   static fromConfig(cfg: AppConfig, redis?: { hincrby: (k: string, f: string, by?: number) => Promise<void> }): LLMService {
     const providers: ProviderConfig[] = [];
     // DEFAULT_MODEL 全局覆盖;未设置则用各 provider 默认模型
     const modelFor = (fallback: string): string => cfg.DEFAULT_MODEL || fallback;
+    // 新:PROVIDERS_JSON 显式注册(优先,可完全自定义端点/key/默认模型)
+    for (const p of parseProvidersJson(cfg.PROVIDERS_JSON)) {
+      providers.push({ id: p.id, apiKey: p.apiKey, baseUrl: p.baseUrl, defaultModel: modelFor(p.defaultModel) });
+    }
+    // 兼容:传统 provider env(未用 PROVIDERS_JSON 时的配置方式)
     if (cfg.DEEPSEEK_API_KEY) {
       providers.push({ id: 'deepseek', apiKey: cfg.DEEPSEEK_API_KEY, baseUrl: cfg.DEEPSEEK_BASE_URL, defaultModel: modelFor('deepseek-chat') });
     }
@@ -149,7 +205,7 @@ export class LLMService {
         redis.hincrby(key, `provider:${r.provider}`, 1).catch(() => {});
       }
     };
-    return new LLMService({ providers, onCall });
+    return new LLMService({ providers, onCall, modelPolicy: { ...DEFAULT_MODEL_POLICY, ...parseModelPolicy(cfg.MODEL_POLICY_JSON) } });
   }
 
   get providerCount(): number {
@@ -164,7 +220,7 @@ export class LLMService {
     let zodError: string | null = null;
 
     for (const provider of this.providers) {
-      const model = opts.model ?? provider.defaultModel;
+      const model = this.resolveModel(opts, provider);
       // 每次 provider:zod 失败可重试 1 次;网络类失败重试最多 3 次(退避)
       for (let attempt = 0; attempt < 3; attempt++) {
         const t0 = Date.now();
@@ -200,7 +256,7 @@ export class LLMService {
     let zodError: string | null = null;
 
     for (const provider of this.providers) {
-      const model = opts.model ?? provider.defaultModel;
+      const model = this.resolveModel(opts, provider);
       for (let attempt = 0; attempt < 3; attempt++) {
         const t0 = Date.now();
         const parser = new JsonIncrementalParser(opts.deltaPaths ?? []);
@@ -265,7 +321,7 @@ export class LLMService {
   ): AsyncGenerator<string> {
     const started = Date.now();
     for (const provider of this.providers) {
-      const model = opts.model ?? provider.defaultModel;
+      const model = this.resolveModel(opts, provider);
       for (let attempt = 0; attempt < 3; attempt++) {
         const t0 = Date.now();
         try {
@@ -302,6 +358,27 @@ export class LLMService {
     throw new LLMError('所有 provider 文本流式调用均失败', undefined, false);
   }
 
+  // 动作级模型策略:调用点显式 model > 策略表[trace.action].model > provider 默认(DEFAULT_MODEL 已在 fromConfig 包入)
+  private resolveModel(opts: { model?: string; trace?: CallTrace }, provider: ProviderConfig): string {
+    if (opts.model) return opts.model;
+    const policy = this.policyFor(opts.trace?.action);
+    if (policy?.model) return policy.model;
+    return provider.defaultModel;
+  }
+
+  // 温度/最大输出:调用点显式 > 策略表 > 网关默认
+  private resolveSampling(opts: { temperature?: number; maxTokens?: number; trace?: CallTrace }): { temperature: number; maxTokens?: number } {
+    const policy = this.policyFor(opts.trace?.action);
+    return {
+      temperature: opts.temperature ?? policy?.temperature ?? 0.2,
+      maxTokens: opts.maxTokens ?? policy?.maxTokens,
+    };
+  }
+
+  private policyFor(action?: string): ActionModelPolicy | undefined {
+    return action ? this.modelPolicy[action] : undefined;
+  }
+
   // ============ 内部 ============
 
   private buildBody<S extends z.ZodType>(
@@ -321,13 +398,14 @@ export class LLMService {
     const messages: ChatMessage[] = [{ role: 'system', content: system }];
     if (opts.messages) messages.push(...opts.messages);
     if (opts.user) messages.push({ role: 'user', content: opts.user });
+    const sampling = this.resolveSampling(opts);
     const body: Record<string, unknown> = {
       model,
       messages,
-      temperature: opts.temperature ?? 0.2,
+      temperature: sampling.temperature,
       stream: false,
     };
-    if (opts.maxTokens) body.max_tokens = opts.maxTokens;
+    if (sampling.maxTokens) body.max_tokens = sampling.maxTokens;
     if (opts.schema) body.response_format = JSON_MODE_BODY;
     return body;
   }

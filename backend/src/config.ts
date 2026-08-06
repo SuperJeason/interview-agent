@@ -13,6 +13,10 @@ export const envSchema = z.object({
   JWT_SECRET: z.string().min(16).default('dev-only-secret-change-me-in-prod'),
 
   // LLM 网关(5 节):OpenAI 兼容,至少一个 provider 有 key
+  // provider 配置化(策略式):PROVIDERS_JSON 显式注册任意 OpenAI 兼容端点(优先于下方三 env),重启生效
+  PROVIDERS_JSON: z.string().optional(),
+  // 动作级模型策略:按 trace.action 覆盖 model/temperature/maxTokens;优先级:调用点显式 > 策略 > 默认
+  MODEL_POLICY_JSON: z.string().optional(),
   DEEPSEEK_API_KEY: z.string().optional(),
   DEEPSEEK_BASE_URL: z.string().default('https://api.deepseek.com'),
   QWEN_API_KEY: z.string().optional(),
