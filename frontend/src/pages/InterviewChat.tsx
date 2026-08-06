@@ -87,6 +87,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null) // 复制成功反馈
   const [thinking, setThinking] = useState('') // 面试官思考过程(流式展示,避免空等)
   const [thinkingDone, setThinkingDone] = useState(false) // 思考阶段是否结束(首个 question_delta/guidance 到达即结束)
+  const [phase, setPhase] = useState<'evaluating' | 'deciding' | null>(null) // 阶段提示:评估中/思考中(沉默期反馈)
   const [highlightRound, setHighlightRound] = useState<number | null>(null) // 记忆页短板跳转定位的高亮轮
   const abortRef = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -239,6 +240,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
         question_delta: (d) => {
           // 首个正文增量 → 思考阶段结束,标题切为「已深度思考」
           setThinkingDone(true)
+          setPhase(null) // 正文接管,阶段提示结束
           // AI 气泡懒创建:只有 question_delta 到达时才创建,避免 guide/finish
           // 等无新题动作留下一个永远为空的气泡。用 msgsRef 同步取长度,
           // 避免 setState updater 异步导致首个 delta 丢帧(单 chunk 送达整题时气泡留空)
@@ -251,11 +253,19 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
           streamTo(aiIdx, nextText)
         },
         // 思考过程流式展示(reasoning_content;模型不输出时此事件不会到达)
-        thinking_delta: (d) => setThinking((prev) => prev + d.text),
+        thinking_delta: (d) => {
+          setPhase(null) // 思考开始,阶段提示结束
+          setThinking((prev) => prev + d.text)
+        },
         // 引导作为独立气泡追加,不再拼进题目文本(流式 delta 会覆盖拼接内容)
         guidance: (g) => {
           setThinkingDone(true)
+          setPhase(null)
           appendMsg({ kind: 'guide', text: (g.content ?? '').replace(/^💡\s*/, '') })
+        },
+        phase: (d) => {
+          // 阶段提示(evaluating/deciding):把 LLM 沉默期变成明确反馈
+          setPhase(d.phase)
         },
         debrief_queued: () => {
           // 异步复盘已入队:开始轮询状态(报告后台生成,前端不再同步等待)
@@ -268,6 +278,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
       ctrl.signal,
       )
     } finally {
+      setPhase(null) // 流结束:阶段提示必定清理
       setThinkingDone(true) // 兜底:无 question/guidance 的轮次也结束思考态
     }
   }
@@ -522,7 +533,19 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
           )}
           {busy && !thinking && !lastIsEmptyAi && msgs[msgs.length - 1]?.kind !== 'ai' && (
             <div className="flex items-center gap-2 text-muted-foreground">
-              <TypingDots />
+              {phase === 'evaluating' ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" />
+                  <span className="text-xs">正在评估你的回答…</span>
+                </>
+              ) : phase === 'deciding' ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" />
+                  <span className="text-xs">面试官正在思考…</span>
+                </>
+              ) : (
+                <TypingDots />
+              )}
             </div>
           )}
         </div>

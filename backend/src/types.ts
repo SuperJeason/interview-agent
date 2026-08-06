@@ -53,6 +53,8 @@ export const roundSchema = z.object({
   eval: answerEvalSchema.nullable().optional(), // 封存,只供复盘消费
   used_context: z.boolean().default(false),
   reasoning: z.string().optional(), // 生成该题时的思考过程(reasoning_content,open-webui 式回看)
+  guide: z.string().optional(), // 面试官引导(独立气泡展示,落库可回看)
+  initial_answer: z.string().optional(), // 引导前的初次回答(重答时保留,弱化展示)
 });
 export type Round = z.infer<typeof roundSchema>;
 

@@ -58,6 +58,7 @@ export interface StepOptions {
 
 export type StepEvent =
   | { type: 'eval_done'; eval: AnswerEval | null }
+  | { type: 'phase'; phase: 'evaluating' | 'deciding' } // 阶段提示(前端把 LLM 沉默期变成明确反馈)
   | { type: 'thinking'; text: string } // 面试官思考过程(reasoning_content 流式透传,open-webui 式折叠块)
   | { type: 'question_delta'; text: string }
   | { type: 'guidance'; guidance: Guidance }
@@ -183,17 +184,22 @@ export class ReplanningInterviewer {
     const { state, latestAnswer } = opts;
     const empty = latestAnswer.trim().length < 5; // 空回答(<5 字):跳过评估(4.1.3/4.1.5)
 
-    // ① evaluate(独立调用,非流式;空回答直接跳过)
+    // ① evaluate + ② 轮级检索:并行执行(互不依赖;空回答跳过评估,只跑检索)
     let evalRec: AnswerEval | null = null;
-    if (!empty) {
-      evalRec = await this.evaluate(opts);
+    let refCtx = '';
+    if (empty) {
+      refCtx = await this.searchRoundContext(opts);
+    } else {
+      yield { type: 'phase', phase: 'evaluating' };
+      [evalRec, refCtx] = await Promise.all([
+        this.evaluate(opts),
+        this.searchRoundContext(opts),
+      ]);
       yield { type: 'eval_done', eval: evalRec };
     }
 
-    // ② 轮级检索(4.4:题面 + 回答双路,top-4 ≤1000 tokens)
-    const refCtx = await this.searchRoundContext(opts);
-
     // ③ decide(独立调用,流式;reasoning 透传为 thinking,complete 时带回落库)
+    yield { type: 'phase', phase: 'deciding' };
     let decision: AgentDecision | null = null;
     let reasoning = '';
     for await (const ev of this.decide({ ...opts, empty, refCtx })) {
@@ -202,6 +208,10 @@ export class ReplanningInterviewer {
         reasoning = ev.reasoning ?? '';
         // 安全网修正(4.1.5,代码强制)
         decision = applySafetyNet(decision, opts.counters);
+        // 引导独立事件(带 guidance 的决策):前端追加引导气泡
+        if (decision.guidance?.content?.trim()) {
+          yield { type: 'guidance', guidance: decision.guidance };
+        }
       } else if (ev.type === 'thinking') {
         yield { type: 'thinking', text: ev.text };
       } else if (ev.type === 'delta') {
@@ -214,9 +224,14 @@ export class ReplanningInterviewer {
     const roundIndex = opts.counters.roundIndex; // 当前占位轮(答案未填)
     const currentRound = state.rounds[roundIndex];
     if (currentRound) {
+      // 引导后重答:保留初次回答(initial_answer,弱化展示)
+      if (currentRound.answer && currentRound.answer !== latestAnswer && !currentRound.initial_answer) {
+        currentRound.initial_answer = currentRound.answer;
+      }
       currentRound.answer = latestAnswer;
       currentRound.eval = evalRec;
       currentRound.used_context = decision.used_context;
+      if (decision.guidance?.content?.trim()) currentRound.guide = decision.guidance.content; // 引导落库(刷新可回看)
     } else {
       state.rounds.push({ question: '', answer: latestAnswer, eval: evalRec, used_context: decision.used_context });
     }

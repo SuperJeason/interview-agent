@@ -183,6 +183,8 @@ export function createInterviewsRouter(
         })) {
           if (ev.type === 'question_delta') {
             await stream.writeSSE({ event: 'question_delta', data: JSON.stringify({ text: ev.text }) });
+          } else if (ev.type === 'phase') {
+            await stream.writeSSE({ event: 'phase', data: JSON.stringify({ phase: ev.phase }) });
           } else if (ev.type === 'thinking') {
             // 面试官思考过程流式展示(reasoning_content;模型不输出时事件不出现)
             await stream.writeSSE({ event: 'thinking_delta', data: JSON.stringify({ text: ev.text }) });
@@ -257,8 +259,12 @@ export function createInterviewsRouter(
         })) {
           if (ev.type === 'question_delta') {
             await stream.writeSSE({ event: 'question_delta', data: JSON.stringify({ text: ev.text }) });
+          } else if (ev.type === 'phase') {
+            await stream.writeSSE({ event: 'phase', data: JSON.stringify({ phase: ev.phase }) });
           } else if (ev.type === 'thinking') {
             await stream.writeSSE({ event: 'thinking_delta', data: JSON.stringify({ text: ev.text }) });
+          } else if (ev.type === 'guidance') {
+            await stream.writeSSE({ event: 'guidance', data: JSON.stringify(ev.guidance) });
           } else if (ev.type === 'decision') {
             finalState = ev.state;
             decisionData = ev.decision;
