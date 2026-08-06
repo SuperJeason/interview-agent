@@ -13,7 +13,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog'
 import { api, ApiError } from '@/lib/api'
-import type { InterviewListItem, ResumeListItem } from '@/lib/types'
+import type { InterviewListItem, InterviewState, ResumeListItem } from '@/lib/types'
 import { toast } from 'sonner'
 import Brand from '@/components/app/Brand'
 
@@ -81,7 +81,7 @@ export default function InterviewList() {
   async function create() {
     setCreating(true)
     try {
-      const d = await api<{ id: string }>('/interviews', {
+      const d = await api<{ id: string; state: InterviewState }>('/interviews', {
         method: 'POST',
         body: {
           role: fRole,
