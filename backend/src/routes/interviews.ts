@@ -205,16 +205,18 @@ export function createInterviewsRouter(
       }
 
       // 乐观锁落库(4.6):version 冲突 → 409 事件
+      // 注意:用 waitReady 后重读的 fresh.version(waitReady 期间 init worker 可能已 +1)
       const updated = await updateWithVersion(interviews, id, {
         stateJson: finalState,
         status: finished ? 'finished' : 'in_progress',
         finishedAt: finished ? new Date() : null,
-      }, row.version);
+      }, fresh.version);
       if (!updated) {
+        console.warn(`[interview] answer 落库乐观锁冲突(409): interview=${id} expectVersion=${fresh.version}`);
         await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: '状态已变更,请刷新(409)' }) });
         return;
       }
-      await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished, version: row.version + 1 }) });
+      await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished, version: fresh.version + 1 }) });
 
       // finish 后异步复盘(4.5 队列化):入队即返回,worker 后台跑,前端轮询状态
       if (finished) {
@@ -271,12 +273,13 @@ export function createInterviewsRouter(
         stateJson: finalState,
         status: finalState.status,
         finishedAt: finalState.status === 'finished' ? new Date() : null,
-      }, row.version);
+      }, fresh.version);
       if (!updated) {
+        console.warn(`[interview] skip 落库乐观锁冲突(409): interview=${id} expectVersion=${fresh.version}`);
         await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: '状态已变更,请刷新(409)' }) });
         return;
       }
-      await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished: finalState.status === 'finished', version: row.version + 1 }) });
+      await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished: finalState.status === 'finished', version: fresh.version + 1 }) });
       if (finalState.status === 'finished') {
         await debriefQueue.enqueue(id, userId);
         await stream.writeSSE({ event: 'debrief_queued', data: JSON.stringify({}) });
@@ -300,7 +303,7 @@ export function createInterviewsRouter(
     if (state.status === 'finished') return c.json({ error: '面试已结束' }, 409);
 
     state.status = 'finished';
-    const updated = await updateWithVersion(interviews, id, { stateJson: state, status: 'finished', finishedAt: new Date() }, row.version);
+    const updated = await updateWithVersion(interviews, id, { stateJson: state, status: 'finished', finishedAt: new Date() }, fresh.version);
     if (!updated) return c.json({ error: '状态已变更,请刷新' }, 409);
     await debriefQueue.enqueue(id, userId);
 
