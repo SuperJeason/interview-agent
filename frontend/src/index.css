@@ -1,4 +1,20 @@
-@import "tailwindcss";
+/* ============================================================
+   CSS 层级顺序(Tailwind v4 + Astryx 官方集成)
+   ------------------------------------------------------------
+   Tailwind 的 preflight 位于 @layer base;Astryx 组件样式位于
+   @layer astryx-base。若不显式声明顺序,base 会排在 astryx-base
+   之后并压过它——preflight 的全局 padding:0 会把 Astryx 组件
+   的内边距全部清零(侧边栏内容贴边、输入框无内边距等)。
+   这里先声明完整层级,再按序导入:preflight(base) < astryx-base
+   < utilities,保证 Astryx 组件样式生效且 Tailwind 工具类仍可覆盖。
+   ============================================================ */
+@layer reset, theme, base, astryx-base, astryx-theme, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+@import "@astryxdesign/core/reset.css";
+@import "@astryxdesign/core/astryx.css";
+@import "tailwindcss/utilities.css" layer(utilities);
 @import "tw-animate-css";
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/sora";
