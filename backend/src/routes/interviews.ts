@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { getDb, updateWithVersion } from '../db/index.js';
 import { interviews, resumes, reports } from '../db/schema.js';
 import type { AppConfig } from '../config.js';
-import type { LLMService } from '../services/llm.js';
+import type { LLMGateway } from '../services/llm.js';
 import type { KnowledgeBase } from '../services/knowledge.js';
 import { ReplanningInterviewer, type QuestionCounters, type StepEvent } from '../services/interview-agent.js';
 import type { DebriefQueueService } from '../services/debrief-queue.js';
@@ -36,7 +36,7 @@ const chatSchema = z.object({
 
 export function createInterviewsRouter(
   cfg: AppConfig,
-  llm: LLMService,
+  llm: LLMGateway,
   kb: KnowledgeBase,
   auth: AuthService,
   debriefQueue: DebriefQueueService,

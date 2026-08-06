@@ -18,7 +18,7 @@ import { MemoryService } from './services/memory.js';
 import { DebriefQueueService } from './services/debrief-queue.js';
 import { InterviewInitQueueService } from './services/init-queue.js';
 import type { AppEnv } from './middleware/auth.js';
-import type { LLMService } from './services/llm.js';
+import type { LLMGateway } from './services/llm.js';
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
@@ -33,11 +33,11 @@ async function main(): Promise<void> {
   await redis.connect();
   console.log(`[redis] ${(await redis.ping()) ? '连接就绪' : '不可用(降级运行)'}`);
 
-  // LLM 网关(4.9 日志/用量钩子)
-  const { LLMService: LLMServiceCtor } = await import('./services/llm.js');
-  let llm: LLMService | null = null;
+  // LLM 网关(4.9 日志/用量钩子):工厂按配置动态组装,业务代码只依赖 LLMGateway 接口
+  const { createLLMGateway } = await import('./services/llm.js');
+  let llm: LLMGateway | null = null;
   try {
-    llm = LLMServiceCtor.fromConfig(cfg, redis);
+    llm = createLLMGateway(cfg, redis);
     console.log(`[llm] provider 就绪: ${llm.providerCount} 个`);
   } catch (e) {
     console.error(`[llm] ${e instanceof Error ? e.message : e}`);

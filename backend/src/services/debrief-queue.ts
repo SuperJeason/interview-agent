@@ -11,7 +11,7 @@ import { and, eq } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import { interviews, reports, resumes } from '../db/schema.js';
 import type { AppConfig } from '../config.js';
-import type { LLMService } from './llm.js';
+import type { LLMGateway } from './llm.js';
 import { Debrief, type DebriefProgress } from './debrief.js';
 import { interviewStateSchema, type ReportJson } from '../types.js';
 import type { RedisService } from './redis.js';
@@ -45,7 +45,7 @@ export class DebriefQueueService {
 
   constructor(
     private cfg: AppConfig,
-    private llm: LLMService,
+    private llm: LLMGateway,
     private redis: RedisService,
     private memory?: MemoryService, // 报告生成后合并进长期记忆(4.7;失败不阻塞)
   ) {

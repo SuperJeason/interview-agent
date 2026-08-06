@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { getDb } from '../db/index.js';
 import { resumes } from '../db/schema.js';
 import type { AppConfig } from '../config.js';
-import type { LLMService } from '../services/llm.js';
+import type { LLMGateway } from '../services/llm.js';
 import { ResumeReviewer, type ReviewProgress } from '../services/resume-reviewer.js';
 import { extractPdfText, checkTextQuality } from '../services/resume-parser.js';
 import { resumeReviewSchema, type ResumeReview } from '../types.js';
@@ -20,7 +20,7 @@ const uploadSchema = z.object({
   baseResumeId: z.string().uuid().optional(), // 版本化:基于该版本生成新版本
 });
 
-export function createResumesRouter(cfg: AppConfig, llm: LLMService, auth: AuthService): Hono<AppEnv> {
+export function createResumesRouter(cfg: AppConfig, llm: LLMGateway, auth: AuthService): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
   router.use('*', authMiddleware(auth));
   const reviewer = new ResumeReviewer(cfg, llm);

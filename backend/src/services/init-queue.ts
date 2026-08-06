@@ -9,7 +9,7 @@ import { and, eq } from 'drizzle-orm';
 import { getDb, updateWithVersion } from '../db/index.js';
 import { interviews, resumes } from '../db/schema.js';
 import type { AppConfig } from '../config.js';
-import type { LLMService } from './llm.js';
+import type { LLMGateway } from './llm.js';
 import type { KnowledgeBase } from './knowledge.js';
 import { ReplanningInterviewer, type InitInput } from './interview-agent.js';
 import type { RedisService } from './redis.js';
@@ -34,7 +34,7 @@ export class InterviewInitQueueService {
 
   constructor(
     private cfg: AppConfig,
-    llm: LLMService,
+    llm: LLMGateway,
     kb: KnowledgeBase,
     redis: RedisService, // 评分卡缓存(同岗位+JD 复用,避免冷生成)
   ) {

@@ -7,7 +7,7 @@ import { getDb } from '../db/index.js';
 import { userProfiles, profileArchives, memorySnapshots } from '../db/schema.js';
 import { profileJsonSchema, type ProfileJson, type ReportJson } from '../types.js';
 import type { RedisService } from './redis.js';
-import type { LLMService } from './llm.js';
+import type { LLMGateway } from './llm.js';
 
 const PROFILE_CACHE_TTL = 3600; // Redis 缓存 1h(init 高频读)
 const PROFILE_LOCK_TTL = 5; // 并发 merge 锁(秒)
@@ -31,7 +31,7 @@ export function emptyProfile(): ProfileJson {
 
 export class MemoryService {
   constructor(
-    private llm: LLMService | null,
+    private llm: LLMGateway | null,
     private redis: RedisService,
   ) {}
 

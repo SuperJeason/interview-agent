@@ -2,7 +2,7 @@
 // 每轮 evaluate() 封存的 AnswerEval 的唯一消费方;只吃结构化中间结果,不吃全文对话。
 import { z } from 'zod';
 import type { AppConfig } from '../config.js';
-import type { LLMService, CallTrace } from './llm.js';
+import type { LLMGateway, CallTrace } from './llm.js';
 import { loadPrompt } from '../prompts.js';
 import {
   reportJsonSchema,
@@ -39,7 +39,7 @@ const questionReviewSchema = z.object({
 export class Debrief {
   constructor(
     private cfg: AppConfig,
-    private llm: LLMService,
+    private llm: LLMGateway,
   ) {}
 
   async run(input: DebriefInput): Promise<ReportJson> {

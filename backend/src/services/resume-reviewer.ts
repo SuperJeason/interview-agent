@@ -3,7 +3,7 @@
 // → ⑤ 硬伤检查 → ⑥ 汇总(只吃结构化中间结果,overall 代码加权)
 // 全程 SSE 进度上报;单节失败重试 1 次,仍失败跳过并标记(不阻塞整体)。
 import type { AppConfig } from '../config.js';
-import type { LLMService } from './llm.js';
+import type { LLMGateway } from './llm.js';
 import { loadPrompt } from '../prompts.js';
 import {
   jdAnalysisSchema,
@@ -51,7 +51,7 @@ export interface ReviewInput {
 export class ResumeReviewer {
   constructor(
     private cfg: AppConfig,
-    private llm: LLMService,
+    private llm: LLMGateway,
   ) {}
 
   async runReview(input: ReviewInput): Promise<ResumeReview> {

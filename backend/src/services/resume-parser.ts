@@ -1,7 +1,7 @@
 // 简历解析(设计 4.2 ①):pdfjs-dist 文本提取 + 质量检查 + LLM 分节抽取
 // 质量检查(4.7 PDF 选型):字数 <200 / 乱码率 / 空页 → 引导粘贴;扫描件明确报错(不接 OCR)
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type { LLMService } from './llm.js';
+import type { LLMGateway } from './llm.js';
 import { loadPrompt } from '../prompts.js';
 import { resumeSectionsSchema, type ResumeSections } from '../types.js';
 
@@ -56,7 +56,7 @@ export function checkTextQuality(raw: string): ParseQuality {
 
 // ① 解析:LLM 分节抽取(保留节内行号供引用)
 export async function parseResume(
-  llm: LLMService,
+  llm: LLMGateway,
   rawText: string,
   opts: { trace?: Record<string, string> } = {},
 ): Promise<ResumeSections> {

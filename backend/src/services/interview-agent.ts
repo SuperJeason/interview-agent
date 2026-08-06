@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import type { AppConfig } from '../config.js';
-import type { LLMService, CallTrace } from './llm.js';
+import type { LLMGateway, CallTrace } from './llm.js';
 import type { KnowledgeBase, RetrievedChunk } from './knowledge.js';
 import type { RedisService } from './redis.js';
 import { loadPrompt, loadInterviewerPersona } from '../prompts.js';
@@ -66,7 +66,7 @@ export type StepEvent =
 export class ReplanningInterviewer {
   constructor(
     private cfg: AppConfig,
-    private llm: LLMService,
+    private llm: LLMGateway,
     private kb: KnowledgeBase,
     private redis?: RedisService, // 评分卡缓存用(init 队列传入;缺省则每次冷生成)
   ) {}
