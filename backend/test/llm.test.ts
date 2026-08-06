@@ -31,8 +31,8 @@ const baseOpts = {
 function makeService(fetchImpl: typeof fetch) {
   return new LLMService({
     providers: [
-      { id: 'deepseek', apiKey: 'k1', baseUrl: 'https://a.test', defaultModel: 'deepseek-chat' },
-      { id: 'qwen', apiKey: 'k2', baseUrl: 'https://b.test', defaultModel: 'qwen-plus' },
+      { id: 'deepseek', api: 'openai', apiKey: 'k1', baseUrl: 'https://a.test', defaultModel: 'deepseek-chat' },
+      { id: 'qwen', api: 'openai', apiKey: 'k2', baseUrl: 'https://b.test', defaultModel: 'qwen-plus' },
     ],
     fetchImpl,
     onCall: () => {},
@@ -158,7 +158,7 @@ describe('LLMService.streamJson', () => {
 describe('LLMService 动作级模型策略', () => {
   function policyService(policy: Record<string, { model?: string; temperature?: number; maxTokens?: number }> | undefined, fetchMock: ReturnType<typeof vi.fn>) {
     return new LLMService({
-      providers: [{ id: 'p1', apiKey: 'k', baseUrl: 'https://a.test', defaultModel: 'default-model' }],
+      providers: [{ id: 'p1', api: 'openai', apiKey: 'k', baseUrl: 'https://a.test', defaultModel: 'default-model' }],
       fetchImpl: fetchMock as unknown as typeof fetch,
       onCall: () => {},
       modelPolicy: policy,
@@ -195,5 +195,86 @@ describe('LLMService 动作级模型策略', () => {
     const body = lastBody(fetchMock);
     expect(body.model).toBe('default-model');
     expect(body.temperature).toBe(0.2);
+  });
+});
+
+// ============ 协议适配器(Anthropic Messages) ============
+
+const anthOk = { action: 'new_question', next_question: null, directions: ['x'], reason: 'r' };
+
+function anthropicNonStreamResponse(content: string): Response {
+  return new Response(
+    JSON.stringify({ content: [{ type: 'text', text: content }], model: 'claude-x', usage: { input_tokens: 1, output_tokens: 1 } }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+}
+
+describe('LLMService Anthropic 协议适配器', () => {
+  it('jsonCall:anthropic 请求形态正确(URL/headers/system 顶层/max_tokens 必填/无 response_format)', async () => {
+    let url = '';
+    let headers: Record<string, string> = {};
+    let body: Record<string, unknown> = {};
+    const fetchMock = vi.fn(async (u: string, init: RequestInit) => {
+      url = u;
+      headers = init.headers as Record<string, string>;
+      body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return anthropicNonStreamResponse(JSON.stringify(anthOk));
+    });
+    const svc = new LLMService({
+      providers: [{ id: 'claude', api: 'anthropic', apiKey: 'k-anthropic', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet' }],
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      onCall: () => {},
+    });
+    await svc.jsonCall({ ...baseOpts, trace: { action: 'evaluate' } });
+    expect(url).toBe('https://api.anthropic.com/v1/messages');
+    expect(headers['x-api-key']).toBe('k-anthropic');
+    expect(headers['anthropic-version']).toBe('2023-06-01');
+    expect(body.model).toBe('claude-sonnet');
+    expect(body.max_tokens).toBe(4096); // 必填,缺省补默认
+    expect(body.response_format).toBeUndefined(); // 无 JSON mode 字段
+    expect(typeof body.system).toBe('string'); // system 顶层
+    expect((body.messages as any[]).every((m) => m.role !== 'system')).toBe(true);
+  });
+
+  it('streamJson:解析 anthropic SSE(content_block_delta)得到完整 JSON + thinking 映射 reasoning', async () => {
+    const sse = (o: unknown) => 'data: ' + JSON.stringify(o) + '\n\n';
+    const sseChunks = [
+      sse({ type: 'message_start', message: { id: 'm1' } }),
+      sse({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: '让我想想' } }),
+      sse({ type: 'content_block_delta', delta: { type: 'text_delta', text: '{"action":"new_' } }),
+      sse({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'question","next_question":null,"directions":["x"],"reason":"r"}' } }),
+      sse({ type: 'message_stop' }),
+    ];
+    const fetchMock = vi.fn(async () => new Response(sseChunks.join(''), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
+    const svc = new LLMService({
+      providers: [{ id: 'claude', api: 'anthropic', apiKey: 'k', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet' }],
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      onCall: () => {},
+    });
+    const events: string[] = [];
+    let finalData: unknown = null;
+    for await (const ev of svc.streamJson({ ...baseOpts, trace: { action: 'decide' } })) {
+      if (ev.type === 'reasoning') events.push(`thinking:${ev.text}`);
+      if (ev.type === 'complete') finalData = ev.data;
+    }
+    expect(events).toContain('thinking:让我想想');
+    expect(finalData).toEqual(anthOk);
+  });
+
+  it('容灾:anthropic 失败自动切 openai provider', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('api.anthropic.com')) return new Response('boom', { status: 500 });
+      return okResponse(anthOk);
+    });
+    const svc = new LLMService({
+      providers: [
+        { id: 'claude', api: 'anthropic', apiKey: 'k1', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet' },
+        { id: 'openai', api: 'openai', apiKey: 'k2', baseUrl: 'https://api.openai.com', defaultModel: 'gpt' },
+      ],
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      onCall: () => {},
+    });
+    const res = await svc.jsonCall({ ...baseOpts, trace: { action: 'evaluate' } });
+    expect(res.provider).toBe('openai');
   });
 });
