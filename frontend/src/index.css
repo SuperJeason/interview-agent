@@ -562,6 +562,13 @@ body {
   --color-background-muted: var(--muted);
   --color-overlay-hover: var(--muted);
   --color-overlay-pressed: color-mix(in srgb, var(--muted) 65%, var(--muted-foreground));
+  /* 正文/图标色对齐应用中性灰(去 Astryx 默认的蓝黑 #0A1317,统一冷色相) */
+  --color-text-primary: var(--foreground);
+  --color-text-secondary: var(--muted-foreground);
+  --color-icon-primary: var(--foreground);
+  --color-icon-secondary: var(--muted-foreground);
+  --color-text-disabled: color-mix(in srgb, var(--muted-foreground) 55%, transparent);
+  --color-icon-disabled: color-mix(in srgb, var(--muted-foreground) 55%, transparent);
   --font-family-body: var(--font-sans);
   --font-family-heading: var(--font-sans);
   --font-family-code: var(--font-mono);

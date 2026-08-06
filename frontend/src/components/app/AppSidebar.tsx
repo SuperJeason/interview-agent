@@ -27,6 +27,28 @@ function dayKey(d: Date) {
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
 }
 
+// 激活指示条:open-webui/ChatGPT 形态的左侧蓝色 rail,标记当前会话。
+// 挂在行容器(relative)内,伸到侧边栏真实左缘(补偿滚动区 8px 内边距);
+// 复用 index.css 的 rail-indicator-bar 入场动画(展开 + 淡入),颜色走 accent token。
+function ActiveRail() {
+  return (
+    <span
+      aria-hidden
+      className="rail-indicator-bar"
+      style={{
+        position: 'absolute',
+        insetInlineStart: 'calc(-1 * var(--spacing-2))',
+        top: '50%',
+        height: 'var(--spacing-5)',
+        width: 'var(--spacing-0-5)',
+        borderRadius: 'var(--radius-full)',
+        backgroundColor: 'var(--color-accent)',
+        pointerEvents: 'none',
+      }}
+    />
+  )
+}
+
 // 品牌 logo:浅/深色双版本经 CSS 切换;尺寸走 token,不写死像素
 function SidebarLogo() {
   const imgStyle = {
@@ -90,6 +112,8 @@ function ConversationRow({
           </HStack>
         }
       />
+      {/* 激活指示条:当前会话左缘蓝色 rail(与导航激活态区分,沿用旧版设计语言) */}
+      {isActive && <ActiveRail />}
       {/* 操作菜单:绝对定位悬浮层,常驻 DOM,悬停/菜单展开时显隐 */}
       <span
         style={{
