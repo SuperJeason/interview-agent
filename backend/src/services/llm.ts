@@ -80,10 +80,124 @@ export interface CallRecord {
 
 export interface ProviderConfig {
   id: string; // 内置 deepseek/qwen/openai;PROVIDERS_JSON 可注册任意 id
+  api: ProviderApi; // 协议类型:openai 兼容 / anthropic messages
   apiKey: string;
-  baseUrl: string; // 不含 /chat/completions
+  baseUrl: string; // 不含版本路径(适配器自行拼接 /chat/completions、/v1/messages)
   defaultModel: string;
 }
+
+export type ProviderApi = 'openai' | 'anthropic';
+
+const JSON_MODE_BODY = { type: 'json_object' as const };
+
+// ============ 协议适配器(Pi api 适配器思路:provider 声明协议,网关按协议构造请求/解析响应) ============
+
+export interface AdapterCommonInput {
+  system: string; // 已含 schema 约束与 zod 回灌错误(协议无关)
+  messages: ChatMessage[]; // 不含 system 角色
+  sampling: { temperature: number; maxTokens?: number };
+  jsonMode: boolean; // 需要结构化 JSON 输出
+}
+
+export interface ApiAdapter {
+  url(provider: ProviderConfig): string;
+  headers(provider: ProviderConfig): Record<string, string>;
+  buildBody(provider: ProviderConfig, model: string, common: AdapterCommonInput, stream: boolean): Record<string, unknown>;
+  /** 非流式响应 → 文本内容(空串 = 缺内容,由公共层报错) */
+  extractText(data: unknown): string;
+  /** 流式 SSE 单行 → 增量(正文/思考);无法识别返回 undefined */
+  parseStreamLine(line: string): { content?: string; reasoning?: string } | undefined;
+}
+
+// OpenAI 兼容(/chat/completions):现有行为原样迁移
+const openAICompatAdapter: ApiAdapter = {
+  url: (p) => `${p.baseUrl}/chat/completions`,
+  headers: (p) => ({ 'Content-Type': 'application/json', Authorization: `Bearer ${p.apiKey}` }),
+  buildBody: (_p, model, common, stream) => {
+    const body: Record<string, unknown> = {
+      model,
+      messages: [{ role: 'system', content: common.system }, ...common.messages],
+      temperature: common.sampling.temperature,
+      stream,
+    };
+    if (common.sampling.maxTokens) body.max_tokens = common.sampling.maxTokens;
+    if (common.jsonMode) body.response_format = JSON_MODE_BODY;
+    return body;
+  },
+  extractText: (data) => {
+    const content = (data as any)?.choices?.[0]?.message?.content;
+    return typeof content === 'string' ? content : '';
+  },
+  parseStreamLine: (line) => {
+    if (!line.startsWith('data:')) return undefined;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') return undefined;
+    try {
+      const obj = JSON.parse(payload) as any;
+      const delta = obj?.choices?.[0]?.delta;
+      if (!delta) return undefined;
+      const out: { content?: string; reasoning?: string } = {};
+      if (typeof delta.content === 'string') out.content = delta.content;
+      const rc = delta.reasoning_content ?? delta.reasoning;
+      if (typeof rc === 'string' && rc.length > 0) out.reasoning = rc;
+      return out.content !== undefined || out.reasoning !== undefined ? out : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+};
+
+// Anthropic Messages(/v1/messages):JSON mode 靠 system 内嵌 schema(协议无 response_format);
+// max_tokens 必填;思考走 thinking_delta → 映射为 reasoning 增量
+const anthropicMessagesAdapter: ApiAdapter = {
+  url: (p) => `${p.baseUrl}/v1/messages`,
+  headers: (p) => ({
+    'Content-Type': 'application/json',
+    'x-api-key': p.apiKey,
+    'anthropic-version': '2023-06-01',
+  }),
+  buildBody: (_p, model, common, stream) => {
+    const body: Record<string, unknown> = {
+      model,
+      max_tokens: common.sampling.maxTokens ?? 4096, // Anthropic 必填
+      system: common.system, // system 是顶层字段,不是消息角色
+      messages: common.messages,
+      temperature: common.sampling.temperature,
+      stream,
+    };
+    // jsonMode 无需额外字段:约束已内嵌在 system(公共层拼好),解析失败由公共层回灌重试
+    return body;
+  },
+  extractText: (data) => {
+    const blocks = (data as any)?.content;
+    if (!Array.isArray(blocks)) return '';
+    return blocks
+      .filter((b: any) => b?.type === 'text' && typeof b.text === 'string')
+      .map((b: any) => b.text)
+      .join('');
+  },
+  parseStreamLine: (line) => {
+    if (!line.startsWith('data:')) return undefined;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') return undefined;
+    try {
+      const obj = JSON.parse(payload) as any;
+      if (obj?.type !== 'content_block_delta') return undefined;
+      const d = obj?.delta;
+      if (!d) return undefined;
+      if (d.type === 'text_delta' && typeof d.text === 'string') return { content: d.text };
+      if (d.type === 'thinking_delta' && typeof d.thinking === 'string') return { reasoning: d.thinking };
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  },
+};
+
+const ADAPTERS: Record<ProviderApi, ApiAdapter> = {
+  openai: openAICompatAdapter,
+  anthropic: anthropicMessagesAdapter,
+};
 
 export interface LLMServiceDeps {
   providers: ProviderConfig[];
@@ -126,21 +240,32 @@ function parseModelPolicy(json?: string): Record<string, ActionModelPolicy> {
   }
 }
 
-// PROVIDERS_JSON:显式注册任意 OpenAI 兼容 provider
+// PROVIDERS_JSON:显式注册任意 OpenAI 兼容 / Anthropic provider
 function parseProvidersJson(json?: string): ProviderConfig[] {
   if (!json) return [];
   try {
-    const list = JSON.parse(json) as Array<{ id?: string; baseUrl?: string; apiKey?: string; defaultModel?: string }>;
+    const list = JSON.parse(json) as Array<{
+      id?: string;
+      baseUrl?: string;
+      apiKey?: string;
+      defaultModel?: string;
+      api?: ProviderApi;
+    }>;
     return list
       .filter((p) => p.id && p.baseUrl && p.apiKey)
-      .map((p) => ({ id: p.id!, apiKey: p.apiKey!, baseUrl: p.baseUrl!, defaultModel: p.defaultModel ?? '' }));
+      .map((p) => ({
+        id: p.id!,
+        api: p.api === 'anthropic' ? 'anthropic' : 'openai',
+        apiKey: p.apiKey!,
+        baseUrl: p.baseUrl!,
+        defaultModel: p.defaultModel ?? '',
+      }));
   } catch (e) {
     console.warn(`[llm] PROVIDERS_JSON 解析失败,忽略: ${e instanceof Error ? e.message : e}`);
     return [];
   }
 }
 
-const JSON_MODE_BODY = { type: 'json_object' as const };
 
 // ============ 服务 ============
 
@@ -164,19 +289,19 @@ export class LLMService {
     const providers: ProviderConfig[] = [];
     // DEFAULT_MODEL 全局覆盖;未设置则用各 provider 默认模型
     const modelFor = (fallback: string): string => cfg.DEFAULT_MODEL || fallback;
-    // 新:PROVIDERS_JSON 显式注册(优先,可完全自定义端点/key/默认模型)
+    // 新:PROVIDERS_JSON 显式注册(优先,可完全自定义端点/key/默认模型/协议)
     for (const p of parseProvidersJson(cfg.PROVIDERS_JSON)) {
-      providers.push({ id: p.id, apiKey: p.apiKey, baseUrl: p.baseUrl, defaultModel: modelFor(p.defaultModel) });
+      providers.push({ id: p.id, api: p.api, apiKey: p.apiKey, baseUrl: p.baseUrl, defaultModel: modelFor(p.defaultModel) });
     }
-    // 兼容:传统 provider env(未用 PROVIDERS_JSON 时的配置方式)
+    // 兼容:传统 provider env(未用 PROVIDERS_JSON 时的配置方式,固定 openai 协议)
     if (cfg.DEEPSEEK_API_KEY) {
-      providers.push({ id: 'deepseek', apiKey: cfg.DEEPSEEK_API_KEY, baseUrl: cfg.DEEPSEEK_BASE_URL, defaultModel: modelFor('deepseek-chat') });
+      providers.push({ id: 'deepseek', api: 'openai', apiKey: cfg.DEEPSEEK_API_KEY, baseUrl: cfg.DEEPSEEK_BASE_URL, defaultModel: modelFor('deepseek-chat') });
     }
     if (cfg.QWEN_API_KEY) {
-      providers.push({ id: 'qwen', apiKey: cfg.QWEN_API_KEY, baseUrl: cfg.QWEN_BASE_URL, defaultModel: modelFor('qwen-plus') });
+      providers.push({ id: 'qwen', api: 'openai', apiKey: cfg.QWEN_API_KEY, baseUrl: cfg.QWEN_BASE_URL, defaultModel: modelFor('qwen-plus') });
     }
     if (cfg.OPENAI_API_KEY) {
-      providers.push({ id: 'openai', apiKey: cfg.OPENAI_API_KEY, baseUrl: cfg.OPENAI_BASE_URL, defaultModel: modelFor('gpt-4o-mini') });
+      providers.push({ id: 'openai', api: 'openai', apiKey: cfg.OPENAI_API_KEY, baseUrl: cfg.OPENAI_BASE_URL, defaultModel: modelFor('gpt-4o-mini') });
     }
     const onCall = (r: CallRecord) => {
       // 结构化日志(4.9):stdout JSON,错误带 traceId(路由层生成)
@@ -264,11 +389,12 @@ export class LLMService {
           const body = this.buildBody(provider, model, opts, zodError);
           const res = await this.requestStream(provider, body, opts.signal);
           const decoder = new TextDecoder();
+          const adapter = ADAPTERS[provider.api];
           // SSE 流:行缓冲(网络 chunk 可能拆行)→ delta.content 增量 → 增量 JSON 解析器
           const lines = new SseLineBuffer();
           // 返回事件列表;complete 事件在此做 schema 校验 + 计量(失败抛错走重试)
           const handleLine = (line: string): StreamEvent[] => {
-            const delta = parseSseDelta(line);
+            const delta = adapter.parseStreamLine(line);
             if (delta === undefined) return [];
             const events: StreamEvent[] = [];
             // 思考过程增量(reasoning_content)独立透传,不参与 JSON 解析
@@ -328,9 +454,10 @@ export class LLMService {
           const body = this.buildBody(provider, model, opts);
           const res = await this.requestStream(provider, body, opts.signal);
           const decoder = new TextDecoder();
+          const adapter = ADAPTERS[provider.api];
           const lines = new SseLineBuffer();
           const handleLine = (line: string): string | undefined => {
-            const delta = parseSseDelta(line);
+            const delta = adapter.parseStreamLine(line);
             if (delta === undefined) return undefined;
             if (delta.reasoning) onReasoning?.(delta.reasoning);
             return delta.content ?? undefined;
@@ -387,6 +514,7 @@ export class LLMService {
     opts: Omit<JsonCallOptions<S>, 'schema'> & { schema?: z.ZodType },
     zodError: string | null = null,
   ): Record<string, unknown> {
+    // 协议无关层:拼 system(内嵌 schema 约束 + zod 回灌错误)与 messages(system 角色剥离,交给适配器处理)
     let system = opts.system;
     if (opts.schema) {
       const schemaText = JSON.stringify(zodToJsonSchema(opts.schema, { target: 'openApi3' }));
@@ -395,25 +523,18 @@ export class LLMService {
     if (zodError) {
       system += `\n\n注意:你上一次的输出未通过校验——${zodError}\n请修正后重新输出。`;
     }
-    const messages: ChatMessage[] = [{ role: 'system', content: system }];
-    if (opts.messages) messages.push(...opts.messages);
+    const messages: ChatMessage[] = [...(opts.messages ?? []).filter((m) => m.role !== 'system')];
     if (opts.user) messages.push({ role: 'user', content: opts.user });
     const sampling = this.resolveSampling(opts);
-    const body: Record<string, unknown> = {
-      model,
-      messages,
-      temperature: sampling.temperature,
-      stream: false,
-    };
-    if (sampling.maxTokens) body.max_tokens = sampling.maxTokens;
-    if (opts.schema) body.response_format = JSON_MODE_BODY;
-    return body;
+    const adapter = ADAPTERS[provider.api];
+    return adapter.buildBody(provider, model, { system, messages, sampling, jsonMode: !!opts.schema }, false);
   }
 
   private async requestJson(provider: ProviderConfig, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const res = await this.fetchImpl(`${provider.baseUrl}/chat/completions`, {
+    const adapter = ADAPTERS[provider.api];
+    const res = await this.fetchImpl(adapter.url(provider), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.apiKey}` },
+      headers: adapter.headers(provider),
       body: JSON.stringify({ ...body, stream: false }),
       signal: this.combineSignal(signal, 60_000),
     });
@@ -422,9 +543,9 @@ export class LLMService {
       throw new LLMError(`provider ${provider.id} HTTP ${res.status}: ${text}`, provider.id);
     }
     const data = (await res.json()) as Record<string, unknown>;
-    const content = (data as any)?.choices?.[0]?.message?.content;
-    if (typeof content !== 'string' || content.trim() === '') {
-      throw new LLMError(`provider ${provider.id} 响应缺少 message.content`, provider.id);
+    const content = adapter.extractText(data);
+    if (!content.trim()) {
+      throw new LLMError(`provider ${provider.id} 响应缺少内容`, provider.id);
     }
     try {
       return JSON.parse(content) as unknown;
@@ -434,11 +555,12 @@ export class LLMService {
   }
 
   private async requestStream(provider: ProviderConfig, body: Record<string, unknown>, signal?: AbortSignal): Promise<ReadableStream<Uint8Array>> {
+    const adapter = ADAPTERS[provider.api];
     let res: Response;
     try {
-      res = await this.fetchImpl(`${provider.baseUrl}/chat/completions`, {
+      res = await this.fetchImpl(adapter.url(provider), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.apiKey}` },
+        headers: adapter.headers(provider),
         body: JSON.stringify({ ...body, stream: true }),
         signal: this.combineSignal(signal, 120_000),
       });
@@ -515,22 +637,3 @@ class SseLineBuffer {
   }
 }
 
-// 单行 SSE data: → { content, reasoning } 增量;非 content/reasoning 行返回 undefined
-// reasoning_content: DeepSeek 系思考字段(open-webui 式思考块的数据源);OpenAI o1 系为 reasoning
-function parseSseDelta(line: string): { content?: string; reasoning?: string } | undefined {
-  if (!line.startsWith('data:')) return undefined;
-  const payload = line.slice(5).trim();
-  if (!payload || payload === '[DONE]') return undefined;
-  try {
-    const obj = JSON.parse(payload) as any;
-    const delta = obj?.choices?.[0]?.delta;
-    if (!delta) return undefined;
-    const out: { content?: string; reasoning?: string } = {};
-    if (typeof delta.content === 'string') out.content = delta.content;
-    const rc = delta.reasoning_content ?? delta.reasoning;
-    if (typeof rc === 'string' && rc.length > 0) out.reasoning = rc;
-    return out.content !== undefined || out.reasoning !== undefined ? out : undefined;
-  } catch {
-    return undefined;
-  }
-}
