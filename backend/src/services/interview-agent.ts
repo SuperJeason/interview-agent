@@ -348,7 +348,7 @@ export class ReplanningInterviewer {
       'used_context 如实标注本轮是否实际引用了参考资料。',
       '',
       '## 任务',
-      '输出 AgentDecision JSON,严格符合 schema,reason 必须可审计。',
+      '通过工具调用输出 AgentDecision(工具参数契约即 schema,必须严格符合),reason 必须可审计。',
       'action=finish 时,closing_message 写 1-2 句面向用户的收尾语(告知面试结束、复盘报告即将生成);其余 action 置 null。',
     ].join('\n');
 

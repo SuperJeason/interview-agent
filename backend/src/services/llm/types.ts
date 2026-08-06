@@ -39,6 +39,7 @@ export interface JsonCallOptions<S extends z.ZodType> {
   user?: string;
   messages?: ChatMessage[]; // 与 user 二选一;user 会追加在最后
   schema: S;
+  toolName?: string; // 工具调用名(默认取 trace.action,再缺省 emit_json);模型侧看到的契约名
   model?: string;
   temperature?: number;
   maxTokens?: number;
@@ -93,6 +94,8 @@ export interface ActionModelPolicy {
 /**
  * LLM 网关顶层接口:业务代码只 import 这个接口,不感知具体实现与 provider 协议。
  * 实现由 createLLMGateway() 按配置动态组装;新增实现/协议不影响调用方。
+ * 结构化调用(jsonCall/streamJson)通过原生 tool calling 完成:zod schema → 工具参数契约,
+ * 强制 tool_choice,模型以工具调用返回参数 JSON,网关校验后回灌重试。
  */
 export interface LLMGateway {
   readonly providerCount: number;
@@ -106,18 +109,18 @@ export interface LLMGateway {
 
 
 export interface AdapterCommonInput {
-  system: string; // 已含 schema 约束与 zod 回灌错误(协议无关)
+  system: string; // 已含 zod 回灌错误(协议无关);不再内嵌 JSON Schema
   messages: ChatMessage[]; // 不含 system 角色
   sampling: { temperature: number; maxTokens?: number };
-  jsonMode: boolean; // 需要结构化 JSON 输出
+  tool?: { name: string; description: string; parameters: unknown }; // 原生工具调用契约(zod schema → JSON Schema)
 }
 
 export interface ApiAdapter {
   url(provider: ProviderConfig): string;
   headers(provider: ProviderConfig): Record<string, string>;
   buildBody(provider: ProviderConfig, model: string, common: AdapterCommonInput, stream: boolean): Record<string, unknown>;
-  /** 非流式响应 → 文本内容(空串 = 缺内容,由公共层报错) */
-  extractText(data: unknown): string;
-  /** 流式 SSE 单行 → 增量(正文/思考);无法识别返回 undefined */
-  parseStreamLine(line: string): { content?: string; reasoning?: string } | undefined;
+  /** 非流式响应 → 工具调用参数 JSON 文本(null = 缺调用,由公共层报错) */
+  extractToolCall(data: unknown): { name: string; arguments: string } | null;
+  /** 流式 SSE 单行 → 增量(正文/思考/工具参数);无法识别返回 undefined */
+  parseStreamLine(line: string): { content?: string; reasoning?: string; toolName?: string; toolArguments?: string } | undefined;
 }

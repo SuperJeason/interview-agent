@@ -12,8 +12,12 @@ const schema = z.object({
 });
 
 function okResponse(content: unknown, usage = {}): Response {
+  // 原生 tool calling:结构化结果在 message.tool_calls[0].function.arguments(JSON 文本)
   return new Response(
-    JSON.stringify({ choices: [{ message: { content: JSON.stringify(content) } }], usage: { prompt_tokens: 10, completion_tokens: 5, ...usage } }),
+    JSON.stringify({
+      choices: [{ message: { tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'decide', arguments: JSON.stringify(content) } }] } }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, ...usage },
+    }),
     { status: 200, headers: { 'Content-Type': 'application/json' } },
   );
 }
@@ -56,10 +60,13 @@ describe('LLMService.jsonCall', () => {
     expect(res.data.action).toBe('new_question');
     expect(res.data.next_question).toContain('Redis');
     expect(res.provider).toBe('deepseek');
-    // 请求体带 json_object 与 schema 描述
+    // 请求体:原生 tool calling(单工具 + 强制 tool_choice),system 不再内嵌 JSON Schema
     const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string);
-    expect(body.response_format).toEqual({ type: 'json_object' });
-    expect(body.messages[0].content).toContain('JSON Schema');
+    expect(body.tools).toHaveLength(1);
+    expect(body.tools[0].type).toBe('function');
+    expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'emit_json' } }); // 无 trace.action → 默认工具名
+    expect(body.tools[0].function.parameters).toBeDefined(); // 参数契约 = JSON Schema
+    expect(body.messages[0].content).not.toContain('JSON Schema');
   });
 
   it('zod 校验失败:带错误信息重试后成功', async () => {
@@ -119,8 +126,8 @@ describe('LLMService.jsonCall', () => {
 });
 
 describe('LLMService.streamJson', () => {
-  it('流式:增量 delta + complete', async () => {
-    // 构造 OpenAI 兼容 SSE 流:分 3 段返回 JSON
+  it('流式:增量 delta + complete(工具参数增量片段喂解析器)', async () => {
+    // 构造 OpenAI 兼容 SSE 流:分 3 段返回工具参数 JSON
     const full = JSON.stringify({
       action: 'new_question',
       next_question: '流式出的题',
@@ -129,11 +136,12 @@ describe('LLMService.streamJson', () => {
       used_context: false,
       reason: 'r',
     });
-    const sse = (s: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: s } }] })}\n\n`;
+    const sse = (s: string, name = false) =>
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { ...(name ? { name: 'decide' } : {}), arguments: s } }] } }] })}\n\n`;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const enc = new TextEncoder();
-        controller.enqueue(enc.encode(sse(full.slice(0, 15))));
+        controller.enqueue(enc.encode(sse(full.slice(0, 15), true))); // 首个分片带工具名
         controller.enqueue(enc.encode(sse(full.slice(15, 40))));
         controller.enqueue(enc.encode(sse(full.slice(40))));
         controller.enqueue(enc.encode('data: [DONE]\n\n'));
@@ -150,6 +158,9 @@ describe('LLMService.streamJson', () => {
     }
     expect(deltas).toEqual(['流式出的题']);
     expect((complete as any).next_question).toBe('流式出的题');
+    // 请求体同样走 tools + 强制 tool_choice(无 trace → 默认工具名 emit_json)
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string);
+    expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'emit_json' } });
   });
 });
 
@@ -202,15 +213,16 @@ describe('LLMService 动作级模型策略', () => {
 
 const anthOk = { action: 'new_question', next_question: null, directions: ['x'], reason: 'r' };
 
-function anthropicNonStreamResponse(content: string): Response {
+function anthropicNonStreamResponse(content: unknown): Response {
+  // Anthropic 非流式:工具调用在 content 块(tool_use,input 已是解析后的对象)
   return new Response(
-    JSON.stringify({ content: [{ type: 'text', text: content }], model: 'claude-x', usage: { input_tokens: 1, output_tokens: 1 } }),
+    JSON.stringify({ content: [{ type: 'tool_use', id: 'tu_1', name: 'decide', input: content }], model: 'claude-x', usage: { input_tokens: 1, output_tokens: 1 } }),
     { status: 200, headers: { 'Content-Type': 'application/json' } },
   );
 }
 
 describe('LLMService Anthropic 协议适配器', () => {
-  it('jsonCall:anthropic 请求形态正确(URL/headers/system 顶层/max_tokens 必填/无 response_format)', async () => {
+  it('jsonCall:anthropic 请求形态正确(URL/headers/system 顶层/max_tokens 必填/tools + 强制 tool_choice)', async () => {
     let url = '';
     let headers: Record<string, string> = {};
     let body: Record<string, unknown> = {};
@@ -218,7 +230,7 @@ describe('LLMService Anthropic 协议适配器', () => {
       url = u;
       headers = init.headers as Record<string, string>;
       body = JSON.parse(String(init.body)) as Record<string, unknown>;
-      return anthropicNonStreamResponse(JSON.stringify(anthOk));
+      return anthropicNonStreamResponse(anthOk);
     });
     const svc = new LLMService({
       providers: [{ id: 'claude', api: 'anthropic', apiKey: 'k-anthropic', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet' }],
@@ -231,18 +243,23 @@ describe('LLMService Anthropic 协议适配器', () => {
     expect(headers['anthropic-version']).toBe('2023-06-01');
     expect(body.model).toBe('claude-sonnet');
     expect(body.max_tokens).toBe(4096); // 必填,缺省补默认
-    expect(body.response_format).toBeUndefined(); // 无 JSON mode 字段
+    expect(body.tools).toHaveLength(1); // 原生 tool calling:单工具 + 强制 tool_choice
+    expect((body.tools as any[])[0].name).toBe('evaluate');
+    expect((body.tools as any[])[0].input_schema).toBeDefined();
+    expect(body.tool_choice).toEqual({ type: 'tool', name: 'evaluate' });
     expect(typeof body.system).toBe('string'); // system 顶层
     expect((body.messages as any[]).every((m) => m.role !== 'system')).toBe(true);
   });
 
-  it('streamJson:解析 anthropic SSE(content_block_delta)得到完整 JSON + thinking 映射 reasoning', async () => {
+  it('streamJson:解析 anthropic SSE(tool_use 开始 + input_json_delta)得到完整 JSON + thinking 映射 reasoning', async () => {
     const sse = (o: unknown) => 'data: ' + JSON.stringify(o) + '\n\n';
     const sseChunks = [
       sse({ type: 'message_start', message: { id: 'm1' } }),
-      sse({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: '让我想想' } }),
-      sse({ type: 'content_block_delta', delta: { type: 'text_delta', text: '{"action":"new_' } }),
-      sse({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'question","next_question":null,"directions":["x"],"reason":"r"}' } }),
+      sse({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu_1', name: 'decide', input: {} } }),
+      sse({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '让我想想' } }),
+      sse({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"action":"new_' } }),
+      sse({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: 'question","next_question":null,"directions":["x"],"reason":"r"}' } }),
+      sse({ type: 'content_block_stop', index: 0 }),
       sse({ type: 'message_stop' }),
     ];
     const fetchMock = vi.fn(async () => new Response(sseChunks.join(''), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));

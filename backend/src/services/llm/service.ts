@@ -87,7 +87,7 @@ export class LLMService implements LLMGateway {
     return this.providers.length;
   }
 
-  // ============ 非流式 JSON 调用(校验失败带错误重试 1 次 + 网络重试退避 + provider 容灾) ============
+  // ============ 非流式 JSON 调用(原生 tool calling;校验失败带错误重试 1 次 + 网络重试退避 + provider 容灾) ============
 
   async jsonCall<S extends z.ZodType>(opts: JsonCallOptions<S>): Promise<JsonResult<z.infer<S>>> {
     const started = Date.now();
@@ -124,7 +124,7 @@ export class LLMService implements LLMGateway {
     throw new LLMError(`所有 provider 均失败: ${detail}`, undefined, false);
   }
 
-  // ============ 流式 JSON(增量解析 + 校验失败带错误重试) ============
+  // ============ 流式 JSON(原生 tool calling:工具参数增量解析 + 校验失败带错误重试) ============
 
   async *streamJson<S extends z.ZodType>(opts: StreamJsonOptions<S>): AsyncGenerator<StreamEvent> {
     const started = Date.now();
@@ -149,16 +149,19 @@ export class LLMService implements LLMGateway {
             const events: StreamEvent[] = [];
             // 思考过程增量(reasoning_content)独立透传,不参与 JSON 解析
             if (delta.reasoning) events.push({ type: 'reasoning', text: delta.reasoning });
-            for (const ev of parser.feed(delta.content ?? '')) {
-              if (ev.type === 'complete') {
-                const parsed = opts.schema.safeParse(ev.data);
-                if (!parsed.success) {
-                  zodError = `schema 校验失败: ${formatZodError(parsed.error)}`;
-                  throw new LLMError(zodError, provider.id);
+            // 工具参数增量(arguments JSON 文本片段)喂增量解析器;强制单工具,首个工具名仅用于校验
+            if (delta.toolArguments !== undefined) {
+              for (const ev of parser.feed(delta.toolArguments)) {
+                if (ev.type === 'complete') {
+                  const parsed = opts.schema.safeParse(ev.data);
+                  if (!parsed.success) {
+                    zodError = `schema 校验失败: ${formatZodError(parsed.error)}`;
+                    throw new LLMError(zodError, provider.id);
+                  }
+                  this.emit({ provider: provider.id, model, kind: 'stream', ok: true, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, trace: opts.trace });
                 }
-                this.emit({ provider: provider.id, model, kind: 'stream', ok: true, latencyMs: Date.now() - t0, tokensIn: 0, tokensOut: 0, trace: opts.trace });
+                events.push(ev);
               }
-              events.push(ev);
             }
             return events;
           };
@@ -264,12 +267,8 @@ export class LLMService implements LLMGateway {
     opts: Omit<JsonCallOptions<S>, 'schema'> & { schema?: z.ZodType },
     zodError: string | null = null,
   ): Record<string, unknown> {
-    // 协议无关层:拼 system(内嵌 schema 约束 + zod 回灌错误)与 messages(system 角色剥离,交给适配器处理)
+    // 协议无关层:拼 system(schema 不再内嵌——结构化契约由原生工具参数承载)与 messages
     let system = opts.system;
-    if (opts.schema) {
-      const schemaText = JSON.stringify(zodToJsonSchema(opts.schema, { target: 'openApi3' }));
-      system += `\n\n你必须只输出一个严格符合以下 JSON Schema 的 JSON 对象(不要输出任何其他内容,不要用 markdown 包裹):\n${schemaText}`;
-    }
     if (zodError) {
       system += `\n\n注意:你上一次的输出未通过校验——${zodError}\n请修正后重新输出。`;
     }
@@ -277,7 +276,16 @@ export class LLMService implements LLMGateway {
     if (opts.user) messages.push({ role: 'user', content: opts.user });
     const sampling = this.resolveSampling(opts);
     const adapter = ADAPTERS[provider.api];
-    return adapter.buildBody(provider, model, { system, messages, sampling, jsonMode: !!opts.schema }, false);
+    // 结构化调用:zod schema → 标准 JSON Schema(draft-07,全内联无 $ref——Anthropic input_schema 不接受 $ref),
+    // 作为单工具参数契约,适配器强制 tool_choice
+    const tool = opts.schema
+      ? {
+          name: opts.toolName ?? opts.trace?.action ?? 'emit_json',
+          description: '输出调用方要求的结构化结果。必须通过本工具调用返回,参数必须完整且严格符合参数契约(不要输出任何其他内容,不要用 markdown 包裹)。',
+          parameters: zodToJsonSchema(opts.schema, { target: 'jsonSchema7', $refStrategy: 'none' }),
+        }
+      : undefined;
+    return adapter.buildBody(provider, model, { system, messages, sampling, tool }, false);
   }
 
   private async requestJson(provider: ProviderConfig, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
@@ -293,14 +301,15 @@ export class LLMService implements LLMGateway {
       throw new LLMError(`provider ${provider.id} HTTP ${res.status}: ${text}`, provider.id);
     }
     const data = (await res.json()) as Record<string, unknown>;
-    const content = adapter.extractText(data);
-    if (!content.trim()) {
-      throw new LLMError(`provider ${provider.id} 响应缺少内容`, provider.id);
+    // 结构化结果来自强制工具调用:取工具参数(JSON 文本),解析为对象
+    const toolCall = adapter.extractToolCall(data);
+    if (!toolCall) {
+      throw new LLMError(`provider ${provider.id} 响应缺少工具调用`, provider.id);
     }
     try {
-      return JSON.parse(content) as unknown;
+      return JSON.parse(toolCall.arguments) as unknown;
     } catch {
-      throw new LLMError(`provider ${provider.id} 响应不是合法 JSON`, provider.id);
+      throw new LLMError(`provider ${provider.id} 工具参数不是合法 JSON`, provider.id);
     }
   }
 
