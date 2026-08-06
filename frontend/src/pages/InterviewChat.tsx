@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
-  ArrowLeft, Send, SkipForward, Square, FileText, MessageSquare, Bot, Lightbulb,
+  ArrowLeft, AlertTriangle, Send, SkipForward, Square, FileText, MessageSquare, Bot, Lightbulb,
   BookOpen, ChevronDown, CheckCircle2, Sparkles, Target, TrendingUp, Loader2, ClipboardCheck,
   GitFork, Copy, Check, RotateCcw,
 } from 'lucide-react'
@@ -15,7 +15,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog'
 import { api, ssePost, ApiError } from '@/lib/api'
-import type { InterviewState, ReportJson, Round } from '@/lib/types'
+import type { DebriefStatusInfo, InterviewState, ReportJson, Round } from '@/lib/types'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import ScoreRing from '@/components/app/ScoreRing'
@@ -76,6 +76,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [report, setReport] = useState<ReportJson | null>(null)
+  const [debrief, setDebrief] = useState<DebriefStatusInfo | null>(null)
   const [showReport] = useState(!!initialShowReport)
   const [confirmFinish, setConfirmFinish] = useState(false)
   const [forkTarget, setForkTarget] = useState<number | null>(null) // 消息级 fork:目标轮次索引
@@ -85,16 +86,73 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
   const abortRef = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const msgsRef = useRef<Msg[]>([]) // msgs 镜像:SSE 回调同步读消息数(建气泡不依赖 setState 异步)
+  const reportRef = useRef<ReportJson | null>(null) // report 镜像:轮询启动判断
+  const pollTimerRef = useRef<number | null>(null) // 异步复盘轮询定时器
+
+  // report 镜像(轮询启动/停止判断)
+  useEffect(() => {
+    reportRef.current = report
+  }, [report])
+
+  // ---- 异步复盘轮询(4.5 队列化):debrief_queued 事件或加载到 finished 状态时启动 ----
+  const stopDebriefPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
+
+  const pollDebriefOnce = useCallback(async (interviewId: string) => {
+    try {
+      const s = await api<DebriefStatusInfo>(`/interviews/${interviewId}/debrief/status`)
+      setDebrief(s)
+      if (s.status === 'done' && s.report) {
+        stopDebriefPolling()
+        setReport(s.report)
+        toast.success('复盘完成,分数 ' + s.report.overall_score)
+      } else if (s.status === 'failed') {
+        stopDebriefPolling()
+        toast.error(`复盘失败: ${s.error ?? '未知错误'}`, {
+          action: { label: '重试', onClick: () => retryDebrief(interviewId) },
+        })
+      }
+      // queued/running:继续轮询
+    } catch {
+      // 网络抖动:下一轮再试
+    }
+  }, [stopDebriefPolling])
+
+  const startDebriefPolling = useCallback((interviewId: string) => {
+    if (pollTimerRef.current !== null) return // 已在轮询
+    pollDebriefOnce(interviewId)
+    pollTimerRef.current = window.setInterval(() => pollDebriefOnce(interviewId), 3000)
+  }, [pollDebriefOnce])
+
+  const retryDebrief = useCallback(async (interviewId: string) => {
+    try {
+      await api(`/interviews/${interviewId}/debrief/retry`, { method: 'POST', body: {} })
+      toast.success('复盘已重新排队')
+      setDebrief({ status: 'queued', has_report: false })
+      startDebriefPolling(interviewId)
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '重试失败')
+    }
+  }, [startDebriefPolling])
+
+  // 卸载时停止轮询
+  useEffect(() => () => stopDebriefPolling(), [stopDebriefPolling])
 
   const loadState = useCallback(async () => {
     if (!id) return
     try {
       const d = await api<{ state: InterviewState }>(`/interviews/${id}`)
       setState(d.state)
+      // 已结束且本地尚无报告 → 轮询异步复盘状态(刷新/直达报告页时恢复进度)
+      if (d.state.status === 'finished' && !reportRef.current) startDebriefPolling(id)
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '加载会话失败')
     }
-  }, [id])
+  }, [id, startDebriefPolling])
 
   useEffect(() => {
     loadState()
@@ -178,22 +236,17 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
           setThinkingDone(true)
           appendMsg({ kind: 'guide', text: (g.content ?? '').replace(/^💡\s*/, '') })
         },
-        report: (r) => {
-          setReport(r)
-          toast.success('复盘完成,分数 ' + r.overall_score)
+        debrief_queued: () => {
+          // 异步复盘已入队:开始轮询状态(报告后台生成,前端不再同步等待)
+          if (id) startDebriefPolling(id)
         },
-        debrief_progress: (p) => toast.loading(`复盘: ${p.label} ${p.percent}%`, { id: 'debrief' }),
         error: (e) => {
           toast.error(e.error)
-          toast.dismiss('debrief')
         },
-        done: () => toast.dismiss('debrief'),
       },
       ctrl.signal,
       )
     } finally {
-      // 复盘 loading toast 在流结束/异常时必定关闭,不会永久挂在中间百分比
-      toast.dismiss('debrief')
       setThinkingDone(true) // 兜底:无 question/guidance 的轮次也结束思考态
     }
   }
@@ -258,6 +311,17 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
 
   if (showReport && report) {
     return <ReportView report={report} activeId={id} onBack={() => nav(`/interviews/${id}`)} />
+  }
+  if (showReport) {
+    // 报告未就绪:异步复盘生成中/失败/未开始
+    return (
+      <DebriefPending
+        interviewFinished={state?.status === 'finished'}
+        debrief={debrief}
+        onRetry={() => id && retryDebrief(id)}
+        onBack={() => id && nav(`/interviews/${id}`)}
+      />
+    )
   }
 
   const lastIsEmptyAi = msgs.length > 0 && msgs[msgs.length - 1].kind === 'ai' && msgs[msgs.length - 1].text === ''
@@ -647,6 +711,57 @@ function ForkDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+// ---- 异步复盘等待视图(4.5 队列化):报告后台生成中;failed 提供重试 ----
+function DebriefPending({ interviewFinished, debrief, onRetry, onBack }: {
+  interviewFinished?: boolean
+  debrief: DebriefStatusInfo | null
+  onRetry: () => void
+  onBack: () => void
+}) {
+  const failed = debrief?.status === 'failed'
+  const pending = debrief?.status === 'queued' || debrief?.status === 'running'
+  const progress = debrief?.progress
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-4 px-6">
+      <div className="flex size-14 items-center justify-center rounded-xl border border-border bg-muted text-muted-foreground">
+        {failed ? <AlertTriangle className="size-6" strokeWidth={1.8} /> : <FileText className="size-6" strokeWidth={1.8} />}
+      </div>
+      <div className="text-center">
+        <h2 className="font-display text-lg font-semibold tracking-tight">
+          {failed ? '复盘失败' : pending || interviewFinished ? '面试已结束' : '暂无报告'}
+        </h2>
+        <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+          {failed
+            ? (debrief?.error ?? '生成报告时出错,请重试')
+            : pending
+              ? progress
+                ? `正在生成复盘报告:${progress.label} ${progress.percent}%`
+                : '正在后台生成复盘报告,完成后自动展示…'
+              : interviewFinished
+                ? '正在确认报告状态…'
+                : '该面试尚未结束,结束并复盘后生成报告。'}
+        </p>
+      </div>
+      {(pending || (interviewFinished && !failed)) && (
+        <div className="flex items-center gap-2 text-primary">
+          <Loader2 className="size-4 animate-spin" />
+          <span className="text-xs">后台生成中,可稍后回来查看</span>
+        </div>
+      )}
+      <div className="flex gap-2">
+        {failed && (
+          <Button onClick={onRetry} className="rounded-lg">
+            <RotateCcw className="size-4" /> 重试复盘
+          </Button>
+        )}
+        <Button variant="outline" onClick={onBack} className="rounded-lg">
+          <ArrowLeft className="size-4" /> 返回对话
+        </Button>
+      </div>
+    </div>
   )
 }
 

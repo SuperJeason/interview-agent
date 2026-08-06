@@ -15,6 +15,7 @@ import { createKnowledgeRouter } from './routes/knowledge.js';
 import { createInterviewsRouter } from './routes/interviews.js';
 import { createMemoryRouter } from './routes/memory.js';
 import { MemoryService } from './services/memory.js';
+import { DebriefQueueService } from './services/debrief-queue.js';
 import type { AppEnv } from './middleware/auth.js';
 import type { LLMService } from './services/llm.js';
 
@@ -43,6 +44,13 @@ async function main(): Promise<void> {
 
   const auth = new AuthService(cfg, redis);
 
+  // 异步复盘队列(4.5 队列化):worker 随进程常驻;SIGTERM/SIGINT 优雅关闭
+  let debriefQueue: DebriefQueueService | null = null;
+  if (llm) {
+    debriefQueue = new DebriefQueueService(cfg, llm, redis);
+    console.log('[debrief] 异步复盘队列就绪(BullMQ worker 常驻)');
+  }
+
   // ---- 应用 ----
   const app = new Hono<AppEnv>();
 
@@ -63,7 +71,7 @@ async function main(): Promise<void> {
     const kb = new KnowledgeBase(cfg);
     app.route('/api/resumes', createResumesRouter(cfg, llm, auth));
     app.route('/api/knowledge', createKnowledgeRouter(cfg, auth));
-    app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, redis));
+    app.route('/api/interviews', createInterviewsRouter(cfg, llm, kb, auth, redis, debriefQueue!));
     app.route('/api/me', createMemoryRouter(new MemoryService(llm, redis), auth, redis));
     console.log('[routes] /api/resumes + /api/knowledge + /api/interviews + /api/me(memory) 已挂载(需登录)');
   } else {
@@ -74,6 +82,15 @@ async function main(): Promise<void> {
   serve({ fetch: app.fetch, port }, (info) => {
     console.log(`[server] listening on http://0.0.0.0:${info.port} (${cfg.NODE_ENV})`);
   });
+
+  // 优雅退出:先停 worker(进行中任务交给 BullMQ 停滞恢复重新入队),再关队列连接
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+    process.on(sig, () => {
+      console.log(`[server] ${sig} 收到,优雅退出…`);
+      debriefQueue?.close().finally(() => process.exit(0));
+      setTimeout(() => process.exit(0), 8000).unref(); // 兜底,不无限挂起
+    });
+  }
 }
 
 main().catch((e) => {

@@ -90,6 +90,11 @@ export const interviews = pgTable('interviews', {
   name: varchar('name', { length: 128 }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   finishedAt: timestamp('finished_at', { withTimezone: true }),
+  // 异步复盘(4.5 队列化):none → queued → running → done / failed(重试耗尽)
+  debriefStatus: varchar('debrief_status', { length: 16 }).notNull().default('none'),
+  debriefError: text('debrief_error'),
+  debriefStartedAt: timestamp('debrief_started_at', { withTimezone: true }),
+  debriefFinishedAt: timestamp('debrief_finished_at', { withTimezone: true }),
 }, (t) => [index('idx_interviews_status').on(t.status)]);
 
 // ---- 回溯点(4.3) ----

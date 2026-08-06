@@ -12,7 +12,7 @@ import type { LLMService } from '../services/llm.js';
 import type { KnowledgeBase } from '../services/knowledge.js';
 import type { RedisService } from '../services/redis.js';
 import { ReplanningInterviewer, type QuestionCounters, type StepEvent } from '../services/interview-agent.js';
-import { Debrief } from '../services/debrief.js';
+import type { DebriefQueueService } from '../services/debrief-queue.js';
 import { interviewStateSchema, reportJsonSchema, type InterviewState } from '../types.js';
 import { authMiddleware, type AppEnv } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth.js';
@@ -41,11 +41,11 @@ export function createInterviewsRouter(
   kb: KnowledgeBase,
   auth: AuthService,
   redis: RedisService,
+  debriefQueue: DebriefQueueService,
 ): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
   router.use('*', authMiddleware(auth));
   const interviewer = new ReplanningInterviewer(cfg, llm, kb);
-  const debrief = new Debrief(cfg, llm);
 
   // 创建会话(4.1.2):并发闸检查 → init(rubric/背景知识)→ 首题 → 落库
   router.post('/', async (c) => {
@@ -223,9 +223,10 @@ export function createInterviewsRouter(
       }
       await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished, version: row.version + 1 }) });
 
-      // finish 后自动复盘(4.1.6):SSE 进度 + 报告
+      // finish 后异步复盘(4.5 队列化):入队即返回,worker 后台跑,前端轮询状态
       if (finished) {
-        await runDebriefSSE(stream, debrief, finalState, resumeStructured, { userId, interviewId: id });
+        await debriefQueue.enqueue(id, userId);
+        await stream.writeSSE({ event: 'debrief_queued', data: JSON.stringify({}) });
       }
       await stream.writeSSE({ event: 'done', data: JSON.stringify({ ok: true, finished }) });
     });
@@ -279,9 +280,12 @@ export function createInterviewsRouter(
       }
       if (finalState.status === 'finished') {
         await redis.decr(`active_interviews:${userId}`);
-        await runDebriefSSE(stream, debrief, finalState, null, { userId, interviewId: id });
       }
       await stream.writeSSE({ event: 'decision', data: JSON.stringify({ decision: decisionData, finished: finalState.status === 'finished', version: row.version + 1 }) });
+      if (finalState.status === 'finished') {
+        await debriefQueue.enqueue(id, userId);
+        await stream.writeSSE({ event: 'debrief_queued', data: JSON.stringify({}) });
+      }
       await stream.writeSSE({ event: 'done', data: JSON.stringify({ ok: true }) });
     });
   });
@@ -299,11 +303,43 @@ export function createInterviewsRouter(
     const updated = await updateWithVersion(interviews, id, { stateJson: state, status: 'finished', finishedAt: new Date() }, row.version);
     if (!updated) return c.json({ error: '状态已变更,请刷新' }, 409);
     await redis.decr(`active_interviews:${userId}`);
+    await debriefQueue.enqueue(id, userId);
 
     return streamSSE(c, async (stream) => {
-      await runDebriefSSE(stream, debrief, state, null, { userId, interviewId: id });
+      await stream.writeSSE({ event: 'debrief_queued', data: JSON.stringify({}) });
       await stream.writeSSE({ event: 'done', data: JSON.stringify({ ok: true }) });
     });
+  });
+
+  // 复盘状态(4.5 队列化):前端轮询;done 时附带报告
+  router.get('/:id/debrief/status', async (c) => {
+    const userId = c.get('userId');
+    const id = c.req.param('id');
+    const [iv] = await getDb()
+      .select({ id: interviews.id })
+      .from(interviews)
+      .where(and(eq(interviews.id, id), eq(interviews.userId, userId)))
+      .limit(1);
+    if (!iv) return c.json({ error: '面试不存在' }, 404);
+    try {
+      return c.json(await debriefQueue.getStatus(id));
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : '状态查询失败' }, 500);
+    }
+  });
+
+  // 复盘重试(4.5):failed 后重新入队(排队/进行中幂等返回;已生成拒绝)
+  router.post('/:id/debrief/retry', async (c) => {
+    const userId = c.get('userId');
+    const id = c.req.param('id');
+    try {
+      const status = await debriefQueue.retry(id, userId);
+      return c.json({ ok: true, status });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '重试失败';
+      const code = msg === '面试不存在' ? 404 : 409;
+      return c.json({ error: msg }, code);
+    }
   });
 
   // 恢复继续作答(4.x):已结束的面试重新回到 in_progress,可继续 answer/skip;
@@ -456,32 +492,6 @@ function buildCounters(state: InterviewState, cfg: AppConfig): QuestionCounters 
     minAgentFinishRounds: cfg.MIN_AGENT_FINISH_ROUNDS,
     difficulty: state.difficulty,
   };
-}
-
-// 复盘 + 落库(报告唯一权威来源:reports 表)
-async function runDebriefSSE(
-  stream: any,
-  debrief: Debrief,
-  state: InterviewState,
-  resume: unknown,
-  trace: { userId: string; interviewId: string },
-): Promise<void> {
-  try {
-    await stream.writeSSE({ event: 'debrief_start', data: JSON.stringify({}) });
-    const report = await debrief.run({
-      state,
-      resume,
-      trace,
-      onProgress: (p) => stream.writeSSE({ event: 'debrief_progress', data: JSON.stringify(p) }),
-    });
-    // 落库(重复复盘覆盖)
-    await getDb().delete(reports).where(eq(reports.interviewId, trace.interviewId));
-    await getDb().insert(reports).values({ interviewId: trace.interviewId, reportJson: report });
-    await stream.writeSSE({ event: 'report', data: JSON.stringify(report) });
-  } catch (e) {
-    console.error(`[debrief] 复盘失败: ${e instanceof Error ? e.message : e}`);
-    await stream.writeSSE({ event: 'error', data: JSON.stringify({ error: `复盘失败: ${e instanceof Error ? e.message : e}` }) });
-  }
 }
 
 export type { StepEvent };

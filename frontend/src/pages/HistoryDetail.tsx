@@ -1,14 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, FileText, Target, BookOpen, TrendingUp, Sparkles, CheckCircle2,
-  ChevronDown, Lightbulb, RotateCcw, Loader2,
+  ChevronDown, Lightbulb, RotateCcw, Loader2, AlertTriangle,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { api, ApiError } from '@/lib/api'
-import type { ReportJson } from '@/lib/types'
+import type { DebriefStatusInfo, ReportJson } from '@/lib/types'
 import { toast } from 'sonner'
 import ScoreRing from '@/components/app/ScoreRing'
 import DimensionBar from '@/components/app/DimensionBar'
@@ -19,8 +19,10 @@ export default function HistoryDetail() {
   const { id } = useParams()
   const nav = useNavigate()
   const [report, setReport] = useState<ReportJson | null>(null)
+  const [debrief, setDebrief] = useState<DebriefStatusInfo | null>(null)
   const [notFound, setNotFound] = useState(false)
   const [reopening, setReopening] = useState(false)
+  const pollRef = useRef<number | null>(null)
 
   // 恢复继续作答:回到对话页继续回答,再次结束会重新生成报告
   async function reopen() {
@@ -37,16 +39,102 @@ export default function HistoryDetail() {
     }
   }
 
+  // ---- 异步复盘状态轮询(4.5 队列化):done 直接拿报告;queued/running 继续等;failed 可重试 ----
+  const stopPolling = useCallback(() => {
+    if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current)
+      pollRef.current = null
+    }
+  }, [])
+
+  const pollOnce = useCallback(async (interviewId: string) => {
+    try {
+      const s = await api<DebriefStatusInfo>(`/interviews/${interviewId}/debrief/status`)
+      setDebrief(s)
+      if (s.status === 'done' && s.report) {
+        stopPolling()
+        setReport(s.report)
+      } else if (s.status === 'queued' || s.status === 'running') {
+        startPolling(interviewId)
+      } else if (s.status === 'failed') {
+        stopPolling()
+      } else {
+        stopPolling()
+        setNotFound(true)
+      }
+    } catch {
+      stopPolling()
+      setNotFound(true)
+    }
+  }, [stopPolling])
+
+  const startPolling = useCallback((interviewId: string) => {
+    if (pollRef.current !== null) return
+    pollOnce(interviewId)
+    pollRef.current = window.setInterval(() => pollOnce(interviewId), 3000)
+  }, [pollOnce])
+
   useEffect(() => {
     if (!id) return
-    api<ReportJson>(`/interviews/${id}/report`)
-      .then(setReport)
-      .catch((e) => {
-        if (e instanceof ApiError && e.status === 404) setNotFound(true)
-        else toast.error(e instanceof ApiError ? e.message : '加载失败')
-      })
-  }, [id])
+    pollOnce(id)
+  }, [id, pollOnce])
 
+  useEffect(() => () => stopPolling(), [stopPolling])
+
+  // 复盘失败后重试:重新入队并恢复轮询
+  async function retryDebrief() {
+    if (!id) return
+    try {
+      await api(`/interviews/${id}/debrief/retry`, { method: 'POST', body: {} })
+      toast.success('复盘已重新排队')
+      setDebrief({ status: 'queued', has_report: false })
+      startPolling(id)
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '重试失败')
+    }
+  }
+
+  // 异步复盘(4.5 队列化):失败可重试
+  if (debrief?.status === 'failed') {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 px-6">
+        <div className="flex size-14 items-center justify-center rounded-xl border border-border bg-muted text-muted-foreground">
+          <AlertTriangle className="size-6" strokeWidth={1.8} />
+        </div>
+        <div className="text-center">
+          <p className="text-sm font-medium">复盘失败</p>
+          <p className="mt-1 max-w-md text-[13px] leading-relaxed text-muted-foreground">{debrief.error ?? '生成报告时出错,请重试'}</p>
+        </div>
+        <div className="flex gap-2">
+          <Button onClick={retryDebrief} className="rounded-lg">
+            <RotateCcw className="size-4" /> 重试复盘
+          </Button>
+          <Button variant="outline" onClick={() => nav('/history')} className="rounded-lg">
+            <ArrowLeft className="size-4" /> 返回列表
+          </Button>
+        </div>
+      </div>
+    )
+  }
+  // 异步复盘:后台生成中(无需停留,可稍后回来)
+  if (debrief?.status === 'queued' || debrief?.status === 'running') {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 px-6">
+        <div className="flex size-14 items-center justify-center rounded-xl border border-border bg-muted text-muted-foreground">
+          <FileText className="size-6" strokeWidth={1.8} />
+        </div>
+        <div className="text-center">
+          <p className="text-sm text-muted-foreground">
+            {debrief.progress ? `正在生成复盘报告:${debrief.progress.label} ${debrief.progress.percent}%` : '正在后台生成复盘报告…'}
+          </p>
+          <div className="mt-3 flex items-center justify-center gap-2 text-primary">
+            <Loader2 className="size-4 animate-spin" />
+            <span className="text-xs">后台生成中,可稍后回来查看</span>
+          </div>
+        </div>
+      </div>
+    )
+  }
   if (notFound) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4">

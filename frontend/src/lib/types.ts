@@ -106,6 +106,25 @@ export interface ReportJson {
   resume_feedback: string
 }
 
+// 异步复盘(4.5 队列化):状态机 none → queued → running → done / failed
+// GET /interviews/:id/debrief/status 轮询;done 时直接附带报告
+export interface DebriefProgress {
+  step: number
+  total: number
+  label: string
+  percent: number
+}
+
+export type DebriefStatus = 'none' | 'queued' | 'running' | 'done' | 'failed'
+
+export interface DebriefStatusInfo {
+  status: DebriefStatus
+  error?: string | null
+  progress?: DebriefProgress | null
+  has_report: boolean
+  report?: ReportJson
+}
+
 export interface InterviewListItem {
   id: string
   role: string
