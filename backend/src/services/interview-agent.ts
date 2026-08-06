@@ -3,9 +3,11 @@
 // 评估隔离(4.1.3):evaluate 输出只封存进 state.tags/rounds[i].eval,decide 不读任何分数
 // 安全网(4.1.5):MAX_ROUNDS / 每题最多 1 次追问 / 每题最多 1 次引导 / MIN_AGENT_FINISH_ROUNDS
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import type { AppConfig } from '../config.js';
 import type { LLMService, CallTrace } from './llm.js';
 import type { KnowledgeBase, RetrievedChunk } from './knowledge.js';
+import type { RedisService } from './redis.js';
 import { loadPrompt, loadInterviewerPersona } from '../prompts.js';
 import { estimateTokens } from '../streaming.js';
 import {
@@ -66,6 +68,7 @@ export class ReplanningInterviewer {
     private cfg: AppConfig,
     private llm: LLMService,
     private kb: KnowledgeBase,
+    private redis?: RedisService, // 评分卡缓存用(init 队列传入;缺省则每次冷生成)
   ) {}
 
   // ============ init(4.1.2,创建秒回版) ============
@@ -108,7 +111,27 @@ export class ReplanningInterviewer {
   }
 
   // 评分卡生成(1 次 LLM 调用,会话内固定;校验归一化 + 岗位默认兜底,4.1.2)
+  // 缓存:同岗位+职级+JD 复用定制卡(Redis TTL 7 天),命中即跳过 20-30s 冷生成;
+  // 只缓存 LLM 定制结果——兜底默认卡不写缓存,避免坏结果被永久复用。
   private async generateRubric(input: InitInput): Promise<RubricItem[]> {
+    if (!this.redis) return (await this.generateRubricCold(input)) ?? defaultRubric(input.role);
+    const key = rubricCacheKey(input);
+    const cached = await this.redis.get(key);
+    if (cached) {
+      try {
+        const parsed = rubricListSchema.safeParse(JSON.parse(cached));
+        if (parsed.success) return parsed.data;
+      } catch {
+        /* 缓存损坏,走冷生成 */
+      }
+    }
+    const items = await this.generateRubricCold(input);
+    if (items) await this.redis.set(key, JSON.stringify(items), RUBRIC_CACHE_TTL);
+    return items ?? defaultRubric(input.role);
+  }
+
+  // 冷生成:LLM 调用,失败返回 null(由调用方决定兜底/缓存策略)
+  private async generateRubricCold(input: InitInput): Promise<RubricItem[] | null> {
     try {
       const res = await this.llm.jsonCall({
         system: loadPrompt('rubric.md'),
@@ -118,7 +141,7 @@ export class ReplanningInterviewer {
           input.jd ? `JD:\n<untrusted>\n${input.jd.slice(0, 800)}\n</untrusted>` : '',
           '输出 4-6 个维度的 rubric JSON,权重和必须为 1。',
         ].filter(Boolean).join('\n'),
-        schema: z.array(rubricItemSchema).min(3).max(8),
+        schema: rubricListSchema,
         temperature: 0.3,
         trace: { action: 'rubric_generate', userId: input.userId },
       });
@@ -128,7 +151,7 @@ export class ReplanningInterviewer {
       return items.map((i) => ({ ...i, weight: Math.round((i.weight / sum) * 1000) / 1000 }));
     } catch (e) {
       console.warn(`[interview] 评分卡生成失败,用岗位默认评分卡兜底: ${e instanceof Error ? e.message : e}`);
-      return defaultRubric(input.role);
+      return null;
     }
   }
 
@@ -374,6 +397,20 @@ export function clamp(n: number, min: number, max: number): number {
 }
 
 // ============ 内部工具 ============
+
+const RUBRIC_CACHE_TTL = 7 * 24 * 3600; // 评分卡缓存:7 天(同岗位+JD 复用)
+const rubricListSchema = z.array(rubricItemSchema).min(3).max(8);
+
+// 缓存 key:role + level + JD(截断 800 与生成时一致;压缩空白 + 中文间去空格,同内容不同排版可命中)
+export function rubricCacheKey(input: InitInput): string {
+  const jd = (input.jd ?? '')
+    .slice(0, 800)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/([\u4e00-\u9fff]) (?=[\u4e00-\u9fff])/g, '$1');
+  const hash = createHash('sha1').update(`${input.role}\u0000${input.level}\u0000${jd}`).digest('hex').slice(0, 16);
+  return `rubric:${hash}`;
+}
 
 function formatHistory(rounds: InterviewState['rounds'], upTo: number): string {
   return rounds

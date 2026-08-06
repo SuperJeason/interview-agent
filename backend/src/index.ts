@@ -71,7 +71,7 @@ async function main(): Promise<void> {
   app.route('/api/auth', createAuthRouter(auth, redis));
   if (llm) {
     const kb = new KnowledgeBase(cfg);
-    initQueue = new InterviewInitQueueService(cfg, llm, kb);
+    initQueue = new InterviewInitQueueService(cfg, llm, kb, redis);
     console.log('[init] 会话初始化队列就绪(评分卡/背景检索后台补全)');
     app.route('/api/resumes', createResumesRouter(cfg, llm, auth));
     app.route('/api/knowledge', createKnowledgeRouter(cfg, auth));

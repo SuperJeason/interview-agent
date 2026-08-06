@@ -12,6 +12,7 @@ import type { AppConfig } from '../config.js';
 import type { LLMService } from './llm.js';
 import type { KnowledgeBase } from './knowledge.js';
 import { ReplanningInterviewer, type InitInput } from './interview-agent.js';
+import type { RedisService } from './redis.js';
 import { interviewStateSchema } from '../types.js';
 
 const JOB_OPTS = {
@@ -27,13 +28,17 @@ export class InterviewInitQueueService {
   private queueConn: IORedis;
   private workerConn: IORedis;
   private interviewer: ReplanningInterviewer;
+  // 就绪等待表:创建秒回后,首次作答可能撞上后台补全。
+  // enqueue 时登记,worker 写库完成后 resolve 并移除;answer 路由 waitReady 最多等 8s。
+  private ready = new Map<string, { promise: Promise<void>; resolve: () => void }>();
 
   constructor(
     private cfg: AppConfig,
     llm: LLMService,
     kb: KnowledgeBase,
+    redis: RedisService, // 评分卡缓存(同岗位+JD 复用,避免冷生成)
   ) {
-    this.interviewer = new ReplanningInterviewer(cfg, llm, kb);
+    this.interviewer = new ReplanningInterviewer(cfg, llm, kb, redis);
     // BullMQ 要求阻塞连接 maxRetriesPerRequest=null;Queue 与 Worker 各用独立连接
     const mk = (): IORedis =>
       new IORedis(cfg.REDIS_URL, { maxRetriesPerRequest: null, enableReadyCheck: false });
@@ -47,9 +52,11 @@ export class InterviewInitQueueService {
     });
     this.worker.on('completed', (job) => {
       console.log(`[init] 会话初始化补全完成 ${job?.data?.interviewId ?? '?'}`);
+      this.settle(job?.data?.interviewId);
     });
     this.worker.on('failed', (job, err) => {
       console.error(`[init] 会话初始化补全失败 ${job?.data?.interviewId ?? '?'}: ${err.message}`);
+      this.settle(job?.data?.interviewId);
     });
     this.worker.on('error', (err) => {
       console.error(`[init] worker 错误: ${err.message}`);
@@ -58,6 +65,11 @@ export class InterviewInitQueueService {
 
   // 入队(幂等:jobId=interviewId)。失败不阻塞创建——占位状态(默认卡/空背景)完全可用
   async enqueue(interviewId: string, userId: string): Promise<void> {
+    let resolveFn: () => void = () => {};
+    const promise = new Promise<void>((r) => {
+      resolveFn = r;
+    });
+    this.ready.set(interviewId, { promise, resolve: resolveFn });
     try {
       await this.queue.add(
         'init',
@@ -66,6 +78,26 @@ export class InterviewInitQueueService {
       );
     } catch (e) {
       console.error(`[init] 入队失败,会话保持默认评分卡: ${e instanceof Error ? e.message : e}`);
+      this.settle(interviewId); // 释放等待者,直接走默认卡
+    }
+  }
+
+  // 等待该会话的初始化补全落库;不在本进程登记表(已完成/其他实例)→ 立即返回 true。
+  // 超时返回 false,调用方用当前(默认)评分卡继续,不阻塞主流程。
+  async waitReady(interviewId: string, timeoutMs = 8000): Promise<boolean> {
+    const h = this.ready.get(interviewId);
+    if (!h) return true;
+    await Promise.race([h.promise, new Promise<void>((r) => setTimeout(r, timeoutMs))]);
+    return !this.ready.has(interviewId);
+  }
+
+  // 补全结束(成功/失败/入队失败):resolve 等待者并移除登记
+  private settle(interviewId?: string): void {
+    if (!interviewId) return;
+    const h = this.ready.get(interviewId);
+    if (h) {
+      this.ready.delete(interviewId);
+      h.resolve();
     }
   }
 
