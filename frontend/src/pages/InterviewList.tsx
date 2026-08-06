@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Plus, MessagesSquare, FileText, History, ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -42,6 +42,7 @@ export default function InterviewList() {
   const [fJd, setFJd] = useState('')
   const [fResume, setFResume] = useState('')
   const [fCarry, setFCarry] = useState(false)
+  const didRedirectRef = useRef(false) // 直达最近一场只执行一次(入口行为);防创建成功后抢跳
 
   const load = useCallback(async () => {
     try {
@@ -66,10 +67,13 @@ export default function InterviewList() {
     }
   }, [params, setParams])
 
-  // 有会话且未在新建流程 → 直达最近一场(进行中优先)
+  // 有会话且未在新建流程 → 直达最近一场(进行中优先)。仅入口时执行一次:
+  // 创建/返回等后续 open 变化不得抢跳(否则会顶掉新建会话的跳转)
   useEffect(() => {
+    if (didRedirectRef.current) return
     if (loading || open) return
     if (list.length === 0) return
+    didRedirectRef.current = true
     const target = list.find((s) => s.status === 'in_progress') ?? list[0]!
     nav(`/interviews/${target.id}`, { replace: true })
   }, [loading, list, open, nav])
