@@ -94,7 +94,8 @@ export default function InterviewList() {
       })
       setOpen(false)
       toast.success('面试已创建,评分卡定制中')
-      nav(`/interviews/${d.id}`)
+      // 创建响应自带完整首题 state:随路由带过去预填渲染,跳转即见首题,免二次请求空窗
+      nav(`/interviews/${d.id}`, { state: { initial: d.state } })
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '创建失败')
     } finally {

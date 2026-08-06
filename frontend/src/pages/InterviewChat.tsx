@@ -1,5 +1,5 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft, AlertTriangle, Send, SkipForward, Square, FileText, MessageSquare, Bot, Lightbulb,
   BookOpen, ChevronDown, CheckCircle2, Sparkles, Target, TrendingUp, Loader2, ClipboardCheck,
@@ -74,6 +74,7 @@ function MsgActionButton({ onClick, title, children }: { onClick: () => void; ti
 export default function InterviewChat({ showReport: initialShowReport }: { showReport?: boolean }) {
   const { id } = useParams()
   const nav = useNavigate()
+  const loc = useLocation()
   const [params] = useSearchParams()
   const [state, setState] = useState<InterviewState | null>(null)
   const [msgs, setMsgs] = useState<Msg[]>([])
@@ -165,7 +166,11 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
     api<ReportJson>(`/interviews/${id}/report`)
       .then(setReport)
       .catch(() => {})
-  }, [id, loadState])
+    // 创建秒回跳转:创建响应自带首题 state(route state 预填),免二次请求空窗;
+    // loadState 随后拉最新(后台补全后的完整 state,覆盖预填)
+    const initial = loc.state?.initial as InterviewState | undefined
+    if (initial) setState(initial)
+  }, [id, loadState, loc.state])
 
   // 从 state.rounds 重建消息,时序:题目 → 初次回答(引导前)→ 引导 → 重答
   // 无重答时:题目 → 回答 → 引导(与实时 SSE 追加顺序一致,刷新不回退错位)
