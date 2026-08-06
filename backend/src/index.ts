@@ -18,6 +18,7 @@ import { MemoryService } from './services/memory.js';
 import { DebriefQueueService } from './services/debrief-queue.js';
 import { InterviewInitQueueService } from './services/init-queue.js';
 import { KbEmbedQueueService } from './services/kb-embed-queue.js';
+import { getEmbedder } from './services/embedder.js';
 import type { AppEnv } from './middleware/auth.js';
 import type { LLMGateway } from './services/llm.js';
 
@@ -92,6 +93,15 @@ async function main(): Promise<void> {
   serve({ fetch: app.fetch, port }, (info) => {
     console.log(`[server] listening on http://0.0.0.0:${info.port} (${cfg.NODE_ENV})`);
   });
+
+  // 知识库嵌入预热:transformers.js 模型懒加载有 1-5s 初始化,启动后后台加载,
+  // 避免用户首次面试/上传撞上冷加载(不阻塞启动,失败静默走关键词降级)
+  setTimeout(() => {
+    const t0 = Date.now();
+    getEmbedder(cfg)
+      .then((e) => console.log(`[embedder] 预热完成 ${Date.now() - t0}ms(${e?.kind ?? '不可用,关键词降级'})`))
+      .catch(() => console.warn('[embedder] 预热失败(首次使用时会重试加载)'));
+  }, 0);
 
   // 优雅退出:先停 worker(进行中任务交给 BullMQ 停滞恢复重新入队),再关队列连接
   for (const sig of ['SIGTERM', 'SIGINT'] as const) {
