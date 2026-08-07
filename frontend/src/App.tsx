@@ -38,9 +38,10 @@ export default function App() {
             <Route path="/history/:id" element={<HistoryDetail />} />
             <Route path="/knowledge" element={<Knowledge />} />
             <Route path="/memory" element={<Memory />} />
-            <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<Navigate to="/interviews" replace />} />
           </Route>
+          {/* 设置页独立于主布局:整页独占,自带分区导航面板,不挂全局会话侧边栏 */}
+          <Route path="/settings" element={<Settings />} />
         </Routes>
         <Toaster />
       </LinkProvider>

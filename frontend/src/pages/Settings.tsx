@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { NavLink, useNavigate } from 'react-router-dom'
 import {
   Activity, ArrowLeft, CalendarDays, ChevronRight, Database, Info, LogOut, Moon,
   Palette, RefreshCw, SlidersHorizontal, Sun, UserCircle, Monitor,
@@ -26,14 +26,18 @@ import { IconButton } from '@astryxdesign/core/IconButton'
 import { StatusDot } from '@astryxdesign/core/StatusDot'
 import { api, ApiError, getRefreshToken, setToken } from '@/lib/api'
 import { toast } from 'sonner'
-import PageHeader from '@/components/app/PageHeader'
+import Brand from '@/components/app/Brand'
+import ThemeToggle from '@/components/app/ThemeToggle'
+import UserMenu from '@/components/app/UserMenu'
 import UserAvatar from '@/components/app/UserAvatar'
 import {
   ROLE_OPTIONS, DEFAULT_PREFS, loadPrefs, savePrefs, USERNAME_KEY,
   type InterviewPrefs,
 } from '@/lib/prefs'
 
-// 设置页:Layout + LayoutPanel 内嵌分区导航(仿 GitHub/Linear 设置页形态)
+// 设置页:独立于主布局的整页配置视图(仿 GitHub/Linear 设置页形态,
+// 参照 settings-sidebar 模板)——进入 /settings 即独占全屏,不挂全局会话侧边栏
+//   顶栏:品牌(点击返回面试)+ 主题切换 + 用户菜单(替代主布局侧栏的底部图标区)
 //   桌面端:左侧 232px 导航面板(个人资料/外观/面试偏好/用量统计/关于)+ 右侧内容面板
 //   移动端:导航视图 ↔ 详情视图钻取(返回按钮在 Toolbar 里)
 //   分区状态由 useState 管理,切换时内容面板滚动回顶部
@@ -549,8 +553,9 @@ export default function Settings() {
   const navList = (
     <VStack
       gap={4}
-      style={{ paddingBlock: 'var(--spacing-3)', paddingInline: 'var(--spacing-2)' }}
+      style={{ paddingBlock: 'var(--spacing-4)', paddingInline: 'var(--spacing-3)' }}
     >
+      <Heading level={3} style={{ marginInline: 'var(--spacing-4)' }}>设置</Heading>
       <List density="spacious">
         {(Object.keys(sections) as SectionId[]).map((id) => {
           const s = sections[id]
@@ -574,11 +579,30 @@ export default function Settings() {
     </VStack>
   )
 
+  // 独立设置页顶栏:品牌点击返回面试(移动端加返回箭头),右侧主题 + 用户菜单
+  const topBar = (
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/70 bg-background/80 px-3 backdrop-blur-sm md:px-4">
+      <NavLink
+        to="/interviews"
+        aria-label="返回面试助手"
+        title="返回面试助手"
+        className="flex min-w-0 items-center gap-1.5 rounded-lg py-1 pr-2 transition-colors hover:bg-muted"
+      >
+        <ArrowLeft className="size-4 shrink-0 md:hidden" />
+        <Brand compact />
+      </NavLink>
+      <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <ThemeToggle />
+        <UserMenu username={username} onLogout={logout} />
+      </div>
+    </header>
+  )
+
   // 移动端:导航视图(全宽列表,无侧栏)
   if (isNarrow && mobileView === 'nav') {
     return (
       <div className="flex h-full flex-col">
-        <PageHeader title="设置" desc="个人资料、外观偏好与用量统计" />
+        {topBar}
         <div className="min-h-0 flex-1">
           <Layout height="fill" content={<LayoutContent padding={2}>{navList}</LayoutContent>} />
         </div>
@@ -588,7 +612,7 @@ export default function Settings() {
 
   return (
     <div className="flex h-full flex-col">
-      <PageHeader title="设置" desc="个人资料、外观偏好与用量统计" />
+      {topBar}
       <div className="min-h-0 flex-1">
         <Layout
           height="fill"

@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Plus, MessagesSquare, FileText, History, ArrowRight } from 'lucide-react'
+import { Sparkles, Server, MonitorSmartphone, Braces, Lightbulb } from 'lucide-react'
+// XDS 着陆页组件(ai-chat-landing 模板骨架:问候 → 大输入框 → 岗位分类 → 建议卡片)
+import { VStack, HStack } from '@astryxdesign/core/Stack'
+import { Heading } from '@astryxdesign/core/Heading'
+import { Text } from '@astryxdesign/core/Text'
+import { Icon } from '@astryxdesign/core/Icon'
+import { ChatComposer } from '@astryxdesign/core/Chat'
+import { ToggleButton, ToggleButtonGroup } from '@astryxdesign/core/ToggleButton'
+import { Grid } from '@astryxdesign/core/Grid'
+import { ClickableCard } from '@astryxdesign/core/ClickableCard'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -16,7 +25,92 @@ import { api, ApiError } from '@/lib/api'
 import { ROLE_OPTIONS, loadPrefs } from '@/lib/prefs'
 import type { InterviewListItem, InterviewState, ResumeListItem } from '@/lib/types'
 import { toast } from 'sonner'
-import Brand from '@/components/app/Brand'
+
+// =============================================================================
+// 着陆页内容(ai-chat-landing 模板适配面试域)
+// =============================================================================
+
+// 岗位分类:与创建弹窗 ROLE_OPTIONS 的 value 对齐,点击切换下方建议卡片
+const CATEGORIES = [
+  { key: 'backend', label: '后端', icon: Server },
+  { key: 'frontend', label: '前端', icon: MonitorSmartphone },
+  { key: 'algo', label: '算法', icon: Braces },
+  { key: 'product', label: '产品', icon: Lightbulb },
+] as const
+
+type RoleKey = (typeof CATEGORIES)[number]['key']
+
+// 每个岗位两张场景卡:点击预填创建弹窗(岗位/职级/JD),可改后再创建
+const SUGGESTIONS: Record<RoleKey, Array<{ title: string; desc: string; preset: { role: string; level: string; jd: string } }>> = {
+  backend: [
+    {
+      title: '后端 P6 模拟面试',
+      desc: '项目深挖 + 系统设计,逐题追问',
+      preset: { role: 'backend', level: 'P6', jd: '重点考察项目深挖、系统设计、分布式基础' },
+    },
+    {
+      title: '后端八股热身',
+      desc: '缓存 / 消息队列 / 数据库高频题',
+      preset: { role: 'backend', level: 'P5', jd: '高频基础题热身:缓存、消息队列、数据库' },
+    },
+  ],
+  frontend: [
+    {
+      title: '前端 P6 模拟面试',
+      desc: '框架原理 + 性能优化 + 项目深挖',
+      preset: { role: 'frontend', level: 'P6', jd: '重点考察 React 原理、性能优化、项目深挖' },
+    },
+    {
+      title: '前端手写题专场',
+      desc: '防抖节流 / Promise / 组件封装',
+      preset: { role: 'frontend', level: 'P5', jd: '手写题专场:防抖节流、Promise、组件封装' },
+    },
+  ],
+  algo: [
+    {
+      title: '算法突击',
+      desc: '高频 LeetCode 思路讲解 + 手撕',
+      preset: { role: 'algo', level: 'P5', jd: '高频 LeetCode 题,先讲思路再手撕' },
+    },
+    {
+      title: '系统设计入门',
+      desc: '高并发场景逐步推导架构',
+      preset: { role: 'algo', level: 'P6', jd: '系统设计入门:高并发场景逐步推导' },
+    },
+  ],
+  product: [
+    {
+      title: '产品 Case 面',
+      desc: '需求分析 + 数据 sense + 项目复盘',
+      preset: { role: 'product', level: 'P6', jd: '重点考察需求分析、数据 sense、项目复盘' },
+    },
+    {
+      title: '产品策略深挖',
+      desc: '商业化 / 增长 / 优先级权衡',
+      preset: { role: 'product', level: 'P7', jd: '策略深挖:商业化、增长、优先级权衡' },
+    },
+  ],
+}
+
+// 自由输入 → 创建参数:关键词猜岗位/职级,整句作为 JD 上下文(弹窗内可改,猜错无副作用)
+function parseIntent(text: string, fallback: { role: string; level: string }): { role: string; level: string; jd: string } {
+  const t = text.toLowerCase()
+  let role = fallback.role
+  if (/前端|frontend|fe\b/.test(t)) role = 'frontend'
+  else if (/算法|algo|leetcode|手撕/.test(t)) role = 'algo'
+  else if (/产品|product|\bpm\b/.test(t)) role = 'product'
+  else if (/后端|backend|服务端|\bjava\b|\bgo\b|golang/.test(t)) role = 'backend'
+
+  let level = fallback.level
+  const code = t.match(/[ptl]\d{1,2}/)
+  if (code) level = code[0].toUpperCase()
+  else if (/资深|专家/.test(t)) level = 'P8'
+  else if (/高级/.test(t)) level = 'P7'
+  else if (/中级/.test(t)) level = 'P6'
+  else if (/初级/.test(t)) level = 'P5'
+
+  return { role, level, jd: text.length >= 10 ? text : '' }
+}
 
 // 会话入口页:有会话 → 直达最近一场(侧边栏承担列表);无会话 → 引导新建。
 // ?new=1(侧边栏「新建面试」)→ 打开创建弹窗。
@@ -38,6 +132,30 @@ export default function InterviewList() {
   const [fResume, setFResume] = useState('')
   const [fCarry, setFCarry] = useState(prefs.carry)
   const didRedirectRef = useRef(false) // 直达最近一场只执行一次(入口行为);防创建成功后抢跳
+
+  // 着陆页:输入框受控值 + 岗位分类(选择后显示该岗位的建议卡片)
+  const [prompt, setPrompt] = useState('')
+  const [category, setCategory] = useState<string | null>(null)
+
+  // 自由输入提交:解析岗位/职级 → 预填创建弹窗(保留简历/携带诊断等选项,可改后创建)
+  function handleSubmit(raw: string) {
+    const text = raw.trim()
+    if (!text) return
+    const parsed = parseIntent(text, { role: prefs.role, level: prefs.level })
+    setFRole(parsed.role)
+    setFLevel(parsed.level)
+    setFJd(parsed.jd)
+    setPrompt('')
+    setOpen(true)
+  }
+
+  // 建议卡片点击:直接用场景预设预填弹窗
+  function applyPreset(preset: { role: string; level: string; jd: string }) {
+    setFRole(preset.role)
+    setFLevel(preset.level)
+    setFJd(preset.jd)
+    setOpen(true)
+  }
 
   const load = useCallback(async () => {
     try {
@@ -115,46 +233,58 @@ export default function InterviewList() {
     }
   }
 
-  // 引导页(无会话或新建流程中)
+  // 引导页(无会话或新建流程中):ai-chat-landing 形态——问候 → 大输入框 → 岗位分类 → 建议卡片
+  const name = localStorage.getItem('ia_username')?.trim()
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-8 px-6">
-      <div className="flex flex-col items-center gap-4 text-center">
-        <Brand showText={false} className="scale-125" />
-        <div>
-          <h1 className="font-display text-[26px] font-semibold tracking-tight">开始你的面试练习</h1>
-          <p className="mt-2 max-w-md text-[13px] leading-relaxed text-muted-foreground">
-            AI 面试官按岗位与 JD 定制评分卡,一题一题追问,结束后生成复盘报告。
-            左侧「会话」列表可随时回到任意一场。
-          </p>
-        </div>
-        <Button size="lg" className="btn-seal rounded-xl bg-primary px-5 font-semibold hover:bg-primary/90" onClick={() => setOpen(true)}>
-          <Plus className="size-4" strokeWidth={2.5} />
-          新建面试
-        </Button>
+    <div className="flex h-full flex-col items-center justify-center gap-10 overflow-y-auto px-6 py-10">
+      <VStack gap={2} hAlign="center">
+        <HStack gap={2} vAlign="center">
+          <Icon icon={Sparkles} size="md" color="accent" />
+          <Text type="large" as="h2">{name ? `Hi, ${name}` : '你好'}</Text>
+        </HStack>
+        <Text type="display-2" as="h1" justify="center">今天想练什么?</Text>
+        <Text type="supporting" color="secondary" justify="center" style={{ maxWidth: 480 }}>
+          AI 面试官按岗位与 JD 定制评分卡,一题一题追问,结束后生成复盘报告。
+        </Text>
+      </VStack>
+
+      {/* 大输入框:直接描述目标岗位,提交后预填创建弹窗 */}
+      <div style={{ width: '100%', maxWidth: 680 }}>
+        <ChatComposer
+          value={prompt}
+          onChange={setPrompt}
+          onSubmit={handleSubmit}
+          placeholder="如:帮我模拟一场后端 P6 面试"
+        />
       </div>
 
-      <div className="grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-3">
-        {[
-          { icon: MessagesSquare, title: '模拟面试', desc: '按 JD 出题,逐题追问', to: '/interviews' },
-          { icon: FileText, title: '简历诊断', desc: '逐条审查与改写建议', to: '/resumes' },
-          { icon: History, title: '历史报告', desc: '复盘报告随时回看', to: '/history' },
-        ].map((f) => (
-          <button
-            key={f.to}
-            onClick={() => nav(f.to)}
-            className="paper-card paper-card-hover group flex flex-col gap-2.5 rounded-xl p-4 text-left"
-          >
-            <span className="flex size-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <f.icon className="size-4" />
-            </span>
-            <span className="text-sm font-semibold">{f.title}</span>
-            <span className="flex items-center gap-1 text-xs text-muted-foreground">
-              {f.desc}
-              <ArrowRight className="size-3 opacity-0 transition-opacity group-hover:opacity-100" />
-            </span>
-          </button>
-        ))}
-      </div>
+      {/* 岗位分类 + 建议卡片:点击卡片预填创建弹窗 */}
+      <VStack gap={5} hAlign="center" style={{ width: '100%', maxWidth: 680 }}>
+        <ToggleButtonGroup label="面试方向" value={category} onChange={setCategory} size="lg">
+          {CATEGORIES.map((c) => (
+            <ToggleButton key={c.key} value={c.key} label={c.label} icon={<Icon icon={c.icon} size="sm" />} />
+          ))}
+        </ToggleButtonGroup>
+
+        {category && (
+          <Grid columns={{ minWidth: 280 }} gap={3} style={{ width: '100%' }}>
+            {SUGGESTIONS[category as RoleKey].map((s) => (
+              <ClickableCard
+                key={s.title}
+                label={s.title}
+                variant="muted"
+                padding={3}
+                onClick={() => applyPreset(s.preset)}
+              >
+                <VStack gap={0.5}>
+                  <Heading level={4}>{s.title}</Heading>
+                  <Text type="body" color="secondary" size="xsm">{s.desc}</Text>
+                </VStack>
+              </ClickableCard>
+            ))}
+          </Grid>
+        )}
+      </VStack>
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="rounded-xl">

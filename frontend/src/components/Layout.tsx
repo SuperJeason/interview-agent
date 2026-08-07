@@ -115,7 +115,8 @@ export default function Layout() {
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, name: newName } : s)))
     toast.success('已重命名')
   }
-  // 会话列表全模块常显(open-webui 侧栏形态):简历/历史/记忆/设置页同样保留
+  // 会话列表全模块常显(open-webui 侧栏形态):简历/历史/记忆页同样保留;
+  // 设置页已拆出主布局,独立整页配置(见 pages/Settings.tsx)
   // 页面切换动画 key:按路由模式(参数归一)变化,仅跨页面切换时重放动画
   const routeKey = loc.pathname.replace(/\/[0-9a-fA-F-]{36}(?=\/|$)/, '/:id')
 

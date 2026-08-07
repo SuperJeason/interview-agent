@@ -3,6 +3,7 @@ import {
   CalendarDays, MessagesSquare, Pencil, Plus, Search, Trash2,
 } from 'lucide-react'
 import { SideNav, SideNavCollapseButton, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav'
+import { NavIcon } from '@astryxdesign/core/NavIcon'
 import { Divider } from '@astryxdesign/core/Divider'
 import { MoreMenu } from '@astryxdesign/core/MoreMenu'
 import { StatusDot } from '@astryxdesign/core/StatusDot'
@@ -76,18 +77,17 @@ function ActiveRail() {
   )
 }
 
-// 品牌 logo:浅/深色双版本经 CSS 切换;尺寸走 token,不写死像素
+// 品牌 logo:shell-side-nav 模板同款 NavIcon 圆形强调色徽章——accent 底 + 白色问答双点标
+// (accent 随主题变化,白标常驻,浅/深色下对比均成立;替代原先的裸图双版本方案)
 function SidebarLogo() {
   const imgStyle = {
-    width: 'var(--spacing-6)',
-    height: 'var(--spacing-6)',
-    borderRadius: 'var(--radius-element)',
+    width: 'var(--spacing-4)',
+    height: 'var(--spacing-4)',
   } as const
   return (
-    <>
-      <img src="/logo.svg" alt="面试助手" draggable={false} style={imgStyle} className="dark:hidden" />
-      <img src="/logo-dark.svg" alt="" aria-hidden draggable={false} style={imgStyle} className="hidden dark:block" />
-    </>
+    <NavIcon
+      icon={<img src="/logo-dark.svg" alt="" aria-hidden draggable={false} style={imgStyle} />}
+    />
   )
 }
 
