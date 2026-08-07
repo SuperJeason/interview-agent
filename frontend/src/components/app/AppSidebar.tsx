@@ -21,7 +21,7 @@ import type { InterviewListItem } from '@/lib/types'
 
 // XDS(SideNav)侧边栏:
 //   展开态:品牌头(logo + 右侧折叠按钮)→ 新建面试 + 搜索(粘顶)→ 模块导航 → 分割线
-//           → 会话分组(今天/昨天/近 7 天/近 30 天/更早,行尾 轮数 Badge + 进行中脉冲点/相对时间)
+//           → 会话分组(今天/昨天/近 7 天/近 30 天/更早,行尾 进行中脉冲点/相对时间)
 //           → 底部用户卡行(头像 + 用户名,整行弹用户菜单,设置/退出收在菜单内)+ 右侧主题按钮
 //   折叠态:44px 图标栏(logo即展开按钮/新建/导航/头像/主题)——会话区不渲染,无会话图标
 //   会话行在折叠态自动隐藏(无 icon 的 SideNavItem 折叠时不渲染)
@@ -91,7 +91,7 @@ function SidebarLogo() {
   )
 }
 
-// 单个会话行:标题截断 + 轮数 Badge + 进行中脉冲点(已结束显示相对时间,open-webui 同款)。
+// 单个会话行:标题截断 + 进行中脉冲点(已结束显示相对时间,open-webui 同款)。
 // 双击行打开重命名弹窗(open-webui 同款交互);
 // 行本体用 onClick 导航(按钮模式,避免嵌套锚点的默认跳转竞态);
 // MoreMenu 常驻 DOM、绝对定位悬浮于行右侧,visibility/pointer-events 控制显隐——
@@ -131,8 +131,7 @@ function ConversationRow({
           <HStack gap={1.5} vAlign="center" style={{ paddingInlineEnd: 'var(--spacing-2)' }}>
             {!showMenu && (
               <>
-                {/* 轮数常显;进行中脉冲点 / 其余显示相对时间;hover 时整组让位于操作菜单 */}
-                <Badge label={`${s.roundCount} 轮`} variant="neutral" />
+                {/* 进行中脉冲点 / 其余显示相对时间;hover 时整组让位于操作菜单 */}
                 {inProgress ? (
                   <StatusDot
                     variant="accent"
