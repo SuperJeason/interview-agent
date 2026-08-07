@@ -97,6 +97,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
   const abortRef = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const msgsRef = useRef<Msg[]>([]) // msgs 镜像:SSE 回调同步读消息数(建气泡不依赖 setState 异步)
+  const stepMsgIdxRef = useRef<number | null>(null) // 当前 runStep 正在产出的消息下标(思考块只允许挂到它上方)
   const reportRef = useRef<ReportJson | null>(null) // report 镜像:轮询启动判断
   const pollTimerRef = useRef<number | null>(null) // 异步复盘轮询定时器
 
@@ -251,6 +252,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
     // 新一轮开始:清掉上一轮残留的思考块
     setThinking('')
     setThinkingDone(false)
+    stepMsgIdxRef.current = null // 本轮尚未产出消息:思考块先走底部兑底
     // AI 气泡懒创建:只有 question_delta 到达时才创建,避免 guide/finish
     // 等无新题动作留下一个永远为空的气泡
     let aiIdx: number | null = null
@@ -271,6 +273,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
             aiIdx = msgsRef.current.length
             msgsRef.current = [...msgsRef.current, { kind: 'ai', text: '' }]
             setMsgs(msgsRef.current)
+            stepMsgIdxRef.current = aiIdx // 问题气泡已建:思考块从此挂到它上方
           }
           nextText += d.text
           streamTo(aiIdx, nextText)
@@ -299,6 +302,7 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
         decision: (d) => {
           if (d.finished && d.decision?.closing_message) {
             setThinkingDone(true)
+            stepMsgIdxRef.current = msgsRef.current.length // 收尾气泡:思考块挂到它上方
             appendMsg({ kind: 'finish', text: d.decision.closing_message })
           }
         },
@@ -496,9 +500,9 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
           )}
           {msgs.map((m, i) => {
             const showActions = !(busy && i === msgs.length - 1)
-            // 思考块插在最后一条 AI/结束消息上方(cherry-studio 顺序:思考 → 题目/收尾);
-            // 不依赖 busy:完成后折叠行保留,下一轮 runStep 才清空
-            const thinkingAbove = !!thinking && i === msgs.length - 1 && (m.kind === 'ai' || m.kind === 'finish')
+            // 思考块只挂到「当前 runStep 正在产出」的最后一条 AI/收尾消息上方(cherry-studio 顺序:思考 → 题目/收尾);
+            // 跳过等场景下新题未到达时,旧题目不是本次产出 → 不挂,思考块走底部兑底,避免插到旧题上方
+            const thinkingAbove = !!thinking && stepMsgIdxRef.current === i && i === msgs.length - 1 && (m.kind === 'ai' || m.kind === 'finish')
             return (
               <Fragment key={i}>
                 {thinkingAbove && <ThinkingBlock content={thinking} streaming={!thinkingDone} />}
@@ -604,8 +608,8 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
               </Fragment>
             )
           })}
-          {/* 思考过程:默认折叠可点开(cherry-studio 风格);无 AI/结束气泡时置于消息流底部(用户回答之后) */}
-          {thinking && (msgs.length === 0 || (msgs[msgs.length - 1]!.kind !== 'ai' && msgs[msgs.length - 1]!.kind !== 'finish')) && (
+          {/* 思考过程:默认折叠可点开(cherry-studio 风格);思考块未挂到产出消息上方时置于消息流底部 */}
+          {thinking && stepMsgIdxRef.current !== msgs.length - 1 && (
             <ThinkingBlock content={thinking} streaming={!thinkingDone} />
           )}
           {busy && !thinking && !lastIsEmptyAi && msgs[msgs.length - 1]?.kind !== 'ai' && (
@@ -646,9 +650,9 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
               />
             </div>
 
-            {/* 底部工具行(open-webui 同款:左侧工具区 + 右侧发送/停止) */}
+            {/* 底部工具行:左侧作答反馈 + 右侧 跳过/停止/发送(两钮相邻靠右,同位切换) */}
             <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
-              {/* 左侧:作答中打字反馈 + 跳过 */}
+              {/* 左侧:作答中打字反馈 */}
               <div className="flex min-w-0 items-center gap-1.5">
                 {busy && (
                   <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-primary/80">
@@ -658,6 +662,10 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
                     作答中…
                   </span>
                 )}
+              </div>
+
+              {/* 右侧:跳过 + 停止/发送(跳过在前,发送为尾钮,紧靠输入框右缘) */}
+              <div className="flex shrink-0 items-center gap-1.5">
                 <Button
                   variant="ghost"
                   size="icon-sm"
@@ -669,10 +677,6 @@ export default function InterviewChat({ showReport: initialShowReport }: { showR
                 >
                   <SkipForward className="size-4" />
                 </Button>
-              </div>
-
-              {/* 右侧:停止 / 发送(open-webui 同款黑白反转圆钮,同位切换) */}
-              <div className="flex shrink-0 items-center">
                 {busy ? (
                   <Button
                     onClick={stop}
