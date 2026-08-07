@@ -12,7 +12,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { HStack, Stack, VStack } from '@astryxdesign/core/Stack'
 import { Icon } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
-import { NAV } from '@/components/app/nav'
+import { NAV_GROUPS } from '@/components/app/nav'
 import ThemeToggle from '@/components/app/ThemeToggle'
 import UserMenu from '@/components/app/UserMenu'
 import UserAvatar from '@/components/app/UserAvatar'
@@ -346,17 +346,20 @@ export default function AppSidebar({
           </div>
         }
       >
-        <SideNavSection title="导航" isHeaderHidden>
-          {NAV.map((n) => (
-            <SideNavItem
-              key={n.to}
-              label={n.label}
-              icon={n.icon}
-              href={n.to}
-              isSelected={isNavActive(n.to)}
-            />
-          ))}
-        </SideNavSection>
+        {/* 模块导航:分层入口,按 训练/准备/成长 分组;折叠态分组标题自动隐藏,只剩图标栏 */}
+        {NAV_GROUPS.map((g) => (
+          <SideNavSection key={g.title} title={g.title}>
+            {g.items.map((n) => (
+              <SideNavItem
+                key={n.to}
+                label={n.label}
+                icon={n.icon}
+                href={n.to}
+                isSelected={isNavActive(n.to)}
+              />
+            ))}
+          </SideNavSection>
+        ))}
 
         <Divider />
 
