@@ -175,7 +175,7 @@ function PrefsSection({
           <Text type="supporting">新建面试时自动预填以下默认值,可在弹窗中临时修改</Text>
         </VStack>
 
-        <HStack gap={3}>
+        <HStack gap={3} vAlign="start">
           <Selector
             label="默认岗位"
             options={ROLE_OPTIONS}
@@ -189,7 +189,6 @@ function PrefsSection({
             onChange={(v) => onUpdatePrefs({ level: v })}
             width="100%"
             placeholder="如 P6"
-            description="自由填写,如 P5 / P7 / 高级工程师"
           />
         </HStack>
 
