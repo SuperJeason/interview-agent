@@ -209,6 +209,24 @@ export interface KnowledgeDoc {
   embeddedCount: number
 }
 
+// 知识库全库统计(列表接口随响应返回,供概览分区;不受分页/筛选影响)
+export interface KnowledgeListStats {
+  docs: number // 文档总数
+  chunks: number // 分块总数
+  embedded: number // 已嵌入块数
+  pendingDocs: number // 待处理文档数(嵌入中+未嵌入)
+  byType: Record<KnowledgeSourceType, number>
+}
+
+// 知识库列表接口响应:分页 + 筛选后总数 + 全库统计
+export interface KnowledgeListResponse {
+  items: KnowledgeDoc[]
+  total: number
+  offset: number
+  limit: number
+  stats: KnowledgeListStats
+}
+
 export interface KnowledgeSearchHit {
   doc: string
   chunk: number

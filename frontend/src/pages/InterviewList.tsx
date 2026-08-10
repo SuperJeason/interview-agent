@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Sparkles, Server, MonitorSmartphone, Braces, Lightbulb } from 'lucide-react'
 // XDS 着陆页组件(ai-chat-landing 模板骨架:问候 → 大输入框 → 岗位分类 → 建议卡片)
@@ -23,7 +23,7 @@ import {
 } from '@/components/ui/dialog'
 import { api, ApiError } from '@/lib/api'
 import { ROLE_OPTIONS, loadPrefs } from '@/lib/prefs'
-import type { InterviewListItem, InterviewState, ResumeListItem } from '@/lib/types'
+import type { InterviewState, ResumeListItem } from '@/lib/types'
 import { toast } from 'sonner'
 
 // =============================================================================
@@ -112,11 +112,9 @@ function parseIntent(text: string, fallback: { role: string; level: string }): {
   return { role, level, jd: text.length >= 10 ? text : '' }
 }
 
-// 会话入口页:有会话 → 直达最近一场(侧边栏承担列表);无会话 → 引导新建。
-// ?new=1(侧边栏「新建面试」)→ 打开创建弹窗。
+// 会话首页:始终是着陆页(问候 → 大输入框 → 岗位分类 → 建议卡片),不自动跳进某场对话。
+// 已有会话从侧边栏会话列表进入;?new=1(侧边栏「新建面试」)→ 打开创建弹窗。
 export default function InterviewList() {
-  const [list, setList] = useState<InterviewListItem[]>([])
-  const [loading, setLoading] = useState(true)
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [resumes, setResumes] = useState<ResumeListItem[]>([])
@@ -131,7 +129,6 @@ export default function InterviewList() {
   const [fJd, setFJd] = useState('')
   const [fResume, setFResume] = useState('')
   const [fCarry, setFCarry] = useState(prefs.carry)
-  const didRedirectRef = useRef(false) // 直达最近一场只执行一次(入口行为);防创建成功后抢跳
 
   // 着陆页:输入框受控值 + 岗位分类(选择后显示该岗位的建议卡片)
   const [prompt, setPrompt] = useState('')
@@ -157,45 +154,20 @@ export default function InterviewList() {
     setOpen(true)
   }
 
-  const load = useCallback(async () => {
-    try {
-      setList(await api<InterviewListItem[]>('/interviews'))
-    } catch {
-      /* 静默 */
-    } finally {
-      setLoading(false)
-    }
+  useEffect(() => {
+    api<ResumeListItem[]>('/resumes').then(setResumes).catch(() => {})
   }, [])
 
-  useEffect(() => {
-    load()
-    api<ResumeListItem[]>('/resumes').then(setResumes).catch(() => {})
-  }, [load])
-
-  // ?new=1 → 打开创建弹窗(不重定向)。
-  // 同时钉死 didRedirectRef:入口直达已被「新建流程」让位,创建成功/取消后都不再抢跳。
+  // ?new=1(侧边栏「新建面试」)→ 打开创建弹窗
   useEffect(() => {
     if (params.get('new') === '1') {
-      didRedirectRef.current = true
       setOpen(true)
       setParams({}, { replace: true })
     }
   }, [params, setParams])
 
-  // 有会话且未在新建流程 → 直达最近一场(进行中优先)。仅入口时执行一次:
-  // 创建/返回等后续 open 变化不得抢跳(否则会顶掉新建会话的跳转)
-  useEffect(() => {
-    if (didRedirectRef.current) return
-    if (loading || open) return
-    if (list.length === 0) return
-    didRedirectRef.current = true
-    const target = list.find((s) => s.status === 'in_progress') ?? list[0]!
-    nav(`/interviews/${target.id}`, { replace: true })
-  }, [loading, list, open, nav])
-
   async function create() {
     setCreating(true)
-    didRedirectRef.current = true // 新建流程接管跳转:入口直达从此失效(防 setOpen(false) 后抢跳到最近会话)
     try {
       const d = await api<{ id: string; state: InterviewState }>('/interviews', {
         method: 'POST',

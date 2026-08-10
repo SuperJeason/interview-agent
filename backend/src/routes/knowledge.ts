@@ -1,6 +1,6 @@
 // 知识库路由(设计 4.4 / 7 节):上传(文本/PDF/粘贴)/ 列表 / 删除 / 检索测试
 import { Hono } from 'hono';
-import { and, count, desc, eq, sql } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '../db/index.js';
 import { knowledgeDocs, knowledgeChunks } from '../db/schema.js';
@@ -70,10 +70,24 @@ export function createKnowledgeRouter(cfg: AppConfig, auth: AuthService, embedQu
     return c.json({ id: result.docId, chunk_count: result.chunkCount, embedded: result.embedded, queued: result.queued ?? false }, 201);
   });
 
-  // 列表(带嵌入状态:块数 + 已嵌入块数,前端据此展示 已嵌入/嵌入中/未嵌入)
+  // 列表(分页 + 筛选 + 全库统计):?offset&limit&source_type&status&q
+  // status: ready(已嵌入) / pending(嵌入中+未嵌入) / empty(空文档);q 按标题模糊搜索
+  // 返回 items(当前页) + total(筛选后总数) + stats(全库统计,供概览分区,不受筛选影响)
   router.get('/', async (c) => {
     const userId = c.get('userId');
-    const rows = await getDb()
+    const q = (c.req.query('q') ?? '').trim();
+    const sourceType = c.req.query('source_type');
+    const status = c.req.query('status');
+    const offset = Math.max(0, Number(c.req.query('offset') ?? 0) || 0);
+    const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') ?? 20) || 20));
+    const db = getDb();
+
+    const where = [eq(knowledgeDocs.userId, userId)];
+    if (sourceType) where.push(eq(knowledgeDocs.sourceType, sourceType));
+    if (q) where.push(ilike(knowledgeDocs.title, `%${q}%`));
+
+    // 列表主查询:leftJoin 聚合出 块数/已嵌入块数;status 筛选走 HAVING(聚合后判定)
+    const base = db
       .select({
         id: knowledgeDocs.id,
         title: knowledgeDocs.title,
@@ -84,12 +98,72 @@ export function createKnowledgeRouter(cfg: AppConfig, auth: AuthService, embedQu
       })
       .from(knowledgeDocs)
       .leftJoin(knowledgeChunks, eq(knowledgeChunks.docId, knowledgeDocs.id))
+      .where(and(...where))
+      .groupBy(knowledgeDocs.id);
+
+    const withStatus =
+      status === 'ready'
+        ? base.having(sql`count(${knowledgeChunks.id}) > 0 and count(${knowledgeChunks.embedding}) >= count(${knowledgeChunks.id})`)
+        : status === 'pending'
+          ? base.having(sql`count(${knowledgeChunks.id}) > 0 and count(${knowledgeChunks.embedding}) < count(${knowledgeChunks.id})`)
+          : status === 'empty'
+            ? base.having(sql`count(${knowledgeChunks.id}) = 0`)
+            : base;
+
+    const rows = await withStatus.orderBy(desc(knowledgeDocs.createdAt)).limit(limit).offset(offset);
+
+    // 筛选后总数(与列表同条件,包一层子查询 count)
+    const totalRow = (await db
+      .select({ total: count() })
+      .from(withStatus.as('kb_list')))[0];
+
+    // ---- 全库统计(不过滤,供概览分区) ----
+    const byTypeRows = await db
+      .select({ t: knowledgeDocs.sourceType, n: count() })
+      .from(knowledgeDocs)
+      .where(eq(knowledgeDocs.userId, userId))
+      .groupBy(knowledgeDocs.sourceType);
+    const byType: Record<string, number> = { company: 0, jd: 0, tech: 0, notes: 0 };
+    for (const r of byTypeRows) byType[r.t] = Number(r.n);
+
+    const docsRow = (await db
+      .select({ docs: count() })
+      .from(knowledgeDocs)
+      .where(eq(knowledgeDocs.userId, userId)))[0];
+
+    const [agg] = await db
+      .select({
+        chunks: count(knowledgeChunks.id),
+        embedded: sql<number>`count(${knowledgeChunks.embedding})`,
+      })
+      .from(knowledgeDocs)
+      .leftJoin(knowledgeChunks, eq(knowledgeChunks.docId, knowledgeDocs.id))
+      .where(eq(knowledgeDocs.userId, userId));
+
+    const pendingSub = db
+      .select({ id: knowledgeDocs.id })
+      .from(knowledgeDocs)
+      .leftJoin(knowledgeChunks, eq(knowledgeChunks.docId, knowledgeDocs.id))
       .where(eq(knowledgeDocs.userId, userId))
       .groupBy(knowledgeDocs.id)
-      .orderBy(desc(knowledgeDocs.createdAt))
-      .limit(200);
-    // pg 驱动把 count 聚合返回为 bigint 字符串,统一转 number(前端依赖数值比较)
-    return c.json(rows.map((r) => ({ ...r, chunkCount: Number(r.chunkCount), embeddedCount: Number(r.embeddedCount) })));
+      .having(sql`count(${knowledgeChunks.id}) > 0 and count(${knowledgeChunks.embedding}) < count(${knowledgeChunks.id})`)
+      .as('kb_pending');
+    const pendingRow = (await db.select({ pendingDocs: count() }).from(pendingSub))[0];
+
+    return c.json({
+      // pg 驱动把 count 聚合返回为 bigint 字符串,统一转 number(前端依赖数值比较)
+      items: rows.map((r) => ({ ...r, chunkCount: Number(r.chunkCount), embeddedCount: Number(r.embeddedCount) })),
+      total: Number(totalRow?.total ?? 0),
+      offset,
+      limit,
+      stats: {
+        docs: Number(docsRow?.docs ?? 0),
+        chunks: Number(agg?.chunks ?? 0),
+        embedded: Number(agg?.embedded ?? 0),
+        pendingDocs: Number(pendingRow?.pendingDocs ?? 0),
+        byType,
+      },
+    });
   });
 
   // 删除(连带 chunks 级联)

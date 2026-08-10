@@ -90,7 +90,7 @@ export default function Layout() {
 
   const activeId = loc.pathname.match(/^\/interviews\/([^/]+)/)?.[1] ?? null
 
-  // ---- 删除会话(对话删除):后端级联清报告/分支,本地同步移除;删当前会话 → 回入口自动直达最近一场 ----
+  // ---- 删除会话(对话删除):后端级联清报告/分支,本地同步移除;删当前会话 → 回会话首页 ----
   async function confirmDelete() {
     if (!deleteTarget || deleting) return
     setDeleting(true)
